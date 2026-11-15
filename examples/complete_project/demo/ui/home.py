@@ -1,7 +1,8 @@
 from maa.pipeline import JTemplateMatch
+from maaplus import UI
 
 
-class HomeUI:
+class HomeUI(UI):
     MARKER = JTemplateMatch(
         template=["home/marker.png"],
         threshold=[0.85],

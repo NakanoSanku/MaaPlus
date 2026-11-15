@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 from .geometry import PathInterpolator, Point, PointResolver, Rect
 from .locator import Locator
@@ -28,17 +28,39 @@ class Tick:
     runtime: Runtime
     image: numpy.ndarray
     execution: ExecutionContext | None = None
+    _matches: dict[int, tuple[Locator, MatchResult]] = field(
+        default_factory=dict, init=False, repr=False, compare=False,
+    )
+
+    def __post_init__(self) -> None:
+        if self.execution is None:
+            from .task import ExecutionContext
+
+            object.__setattr__(self, "execution", ExecutionContext(task_name="<detached>"))
 
     @property
-    def context(self) -> ExecutionContext | None:
+    def context(self) -> ExecutionContext:
         """State for this task execution, fresh for each scheduled run."""
-        return self.execution
+        return cast("ExecutionContext", self.execution)
 
-    def match(self, locator: Locator, *, label: str | None = None) -> MatchResult:
-        """Recognize on this snapshot; an optional label identifies the debug image."""
+    @property
+    def state(self) -> dict[object, Any]:
+        """Mutable state owned by this execution."""
+        return self.context.state
+
+    def match(
+        self, locator: Locator, *, label: str | None = None, fresh: bool = False,
+    ) -> MatchResult:
+        """Recognize once per locator identity; ``fresh`` refreshes this tick's cache."""
+        cached = self._matches.get(id(locator))
+        if cached is not None and not fresh:
+            return cached[1]
         if label is None:
-            return self.runtime.match(locator, self.image)
-        return self.runtime.match(locator, self.image, label=label)
+            result = self.runtime.match(locator, self.image)
+        else:
+            result = self.runtime.match(locator, self.image, label=label)
+        self._matches[id(locator)] = (locator, result)
+        return result
 
     def draw(
         self, *boxes: Rect, label: str = "debug",

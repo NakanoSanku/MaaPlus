@@ -29,14 +29,22 @@ The lower-level `Runtime` and `Scheduler` APIs remain available when direct cont
 MaaPlus 1.4 targets Python 3.10+ and MaaFramework 5.13.0+.
 
 ```bash
-uv sync --dev
+uv add maaplus
+# Or, with pip:
+pip install maaplus
 ```
 
-For the offline inspection workflow and project scaffold:
+Optional extras provide bounding-box images (`debug`) and the offline inspection workflow and
+project scaffold (`dev`):
 
 ```bash
+uv add "maaplus[debug]"
 uv add "maaplus[dev]"
+# pip install "maaplus[debug]" or "maaplus[dev]" also works.
 ```
+
+**Working on MaaPlus itself:** clone this repository and run `uv sync --dev` to install its
+development environment. The package ships a `py.typed` marker for type checkers.
 
 For a runnable offline first project:
 
@@ -80,9 +88,10 @@ Define UI elements with normal MaaFramework recognition parameters:
 
 ```python
 from maa.pipeline import JOCR, JTemplateMatch
+from maaplus import UI
 
 
-class LoginUI:
+class LoginUI(UI):
     START = JTemplateMatch(
         template=["login/start.png"],
         threshold=[0.85],
@@ -113,6 +122,35 @@ def login_handler(tick: Tick):
     return DONE
 ```
 
+### Linear test scripts
+
+For a finite test case, an optional script reads from top to bottom:
+
+```python
+from maaplus import Script, YIELD, script
+
+
+@script
+def enter_lobby(s: Script):
+    start = yield from s.wait(LoginUI.START, timeout=10_000)
+    start.click()
+    yield  # next statement observes a fresh screenshot
+    yield from s.click(LobbyUI.SHOP)  # waits, clicks, and advances one tick
+    price = yield from s.wait(ShopUI.PRICE)
+    assert price.text == "100", price.text
+    yield YIELD  # explicit safe point for priority preemption
+
+
+# Register after creating the app below:
+# app.task("shop-test", enter_lobby, context=Scene.LOBBY).submit()
+```
+
+Scripts run under a Scheduler and keep the same Tick, guard, routing, and priority rules. After an
+action, `yield` before matching again. Use state-machine handlers for long-running loop tasks that
+need fine-grained safe points. See [scripts and deadlines](docs/scripts.md).
+
+### Connect and run
+
 Create and connect the controller with MaaFramework's native API: `AdbController` for Android or
 `Win32Controller` for Windows. The application also creates the `Tasker` and loads the `Resource`.
 `App.from_maa()` binds these prepared objects and adds MaaPlus task scheduling. See
@@ -135,6 +173,9 @@ with App.from_maa(
 ```
 
 That is enough for a basic MaaPlus application.
+
+The optional `UI` base gives locators names such as `LoginUI.START` in debug captions, logs, and
+traces. Plain classes still work. See [named locators and inspection](docs/locator.md#named-locators).
 
 ## Multiple device instances
 
@@ -270,10 +311,13 @@ def collect(tick):
 app.task("collect", collect, timeout=60_000, retries=2, retry_delay=500)
 ```
 
-Timeouts and retries are measured in milliseconds. A task failure is isolated from unrelated ready
-tasks; after retries are exhausted, `handle.failure` contains the exception and attempt count.
-`handle.status` exposes the current lifecycle and `handle.last_execution` exposes the most recent
-terminal summary. A failed task can be restarted with `handle.resume()`.
+Task failures are isolated from independent work. Inspect `handle.failure`, `handle.status`, and
+`handle.last_execution`, or restart with fresh execution state using `handle.resume()`. Timeouts
+count time owning the UI. See [execution lifecycle and timeout rules](docs/development.md#task-lifecycle).
+
+Use `app.run(raise_on_failure=True)` to raise `TaskFailedError` after the scheduler loop returns
+when terminal failures remain. Use `max_duration=5_000` to bound recurring or idle-watch tests.
+See [Using MaaPlus from pytest](docs/testing.md) for explicit failure checks.
 
 Periodic tasks pause after a terminal failure by default. Opt into continued periodic attempts only
 when the task is safe to repeat:
@@ -308,6 +352,10 @@ if tick.match(UI.B):
 
 You do not need to pass `runtime` and `image` through application code.
 
+Every Tick has an execution context; `tick.state` is a shortcut for its state. Repeated matches of
+the same locator reuse that Tick's result. See [recognition caching](docs/locator.md) and
+[execution contexts](docs/development.md#task-lifecycle) for direct Tick construction and cache rules.
+
 Actions do not replace the current tick image. After a click or swipe, return from the handler and observe the resulting UI from a fresh screenshot on a later tick.
 
 `Tick` exposes direct actions when needed:
@@ -327,6 +375,9 @@ Recognition results still support action sugar:
 if button := tick.match(UI.BUTTON):
     button.click()
 ```
+
+Read OCR text with `result.text` or inspect `result.best`, `score`, `boxes`, and `texts`.
+See [native result accessors](docs/locator.md) for availability and fallback rules.
 
 ## TaskResult: CONTINUE, YIELD, DONE
 
@@ -392,6 +443,34 @@ draw.after(30_000)
 draw.every(3_600_000)
 ```
 
+`app.tasks` is a read-only mapping of names to handles in registration order. Registering a task
+name twice raises `ValueError`. `app.remove_task(name)` cancels its work and unregisters the name
+so it can be reused; it returns `False` for an unknown name. Task and guard registration also support decorators:
+
+```python
+@app.task("login", priority=10)
+def login(tick):
+    return DONE
+
+@app.guard("notice", priority=100)
+def notice(tick):
+    return False
+
+login.submit()  # login is a TaskHandle; notice is a Guard.
+```
+
+App-level scheduling durations accept integer milliseconds or `datetime.timedelta`:
+
+```python
+from datetime import timedelta
+
+draw.every(timedelta(hours=1))
+draw.after(timedelta(seconds=30))
+```
+
+The same duration format works across App timing options. See
+[duration conversion and validation](docs/development.md#durations) for the complete rules.
+
 You can also schedule a wall-clock datetime:
 
 ```python
@@ -416,7 +495,34 @@ The same `Task` object has at most one active execution plus one pending executi
 
 Tasks often need different UI contexts. For example, an exploration task may require the explore screen while a timed draw task requires the summon screen.
 
-Define application contexts and a navigator:
+Use `GraphNavigator` for a declarative scene map:
+
+```python
+from enum import Enum, auto
+from maaplus import GraphNavigator
+
+class Scene(Enum):
+    HOME = auto()
+    EXPLORE = auto()
+    DRAW = auto()
+
+nav = GraphNavigator[Scene]()
+nav.scene(Scene.HOME, HomeUI.MARKER)
+nav.scene(Scene.EXPLORE, ExploreUI.MARKER)
+nav.scene(Scene.DRAW, DrawUI.MARKER)
+nav.link(Scene.HOME, Scene.EXPLORE, HomeUI.EXPLORE)
+nav.link(Scene.HOME, Scene.DRAW, HomeUI.DRAW)
+nav.link(Scene.EXPLORE, Scene.HOME, CommonUI.BACK)
+nav.link(Scene.DRAW, Scene.HOME, CommonUI.BACK)
+# Pass navigator=nav to App.from_maa().
+```
+
+It detects the current scene on each navigation tick and takes one step along a shortest path.
+See [graph navigation](docs/navigation.md) for detection order, unknown screens, and validation.
+
+### Custom navigator
+
+For custom navigation decisions, implement the existing protocol yourself:
 
 ```python
 from enum import Enum, auto
@@ -703,6 +809,9 @@ app.guard("notice", notice_guard, priority=100)
 condition. Guards run in descending priority order and stop after the first non-`IGNORE` result. A
 guard that handles too many consecutive ticks raises `GuardLoopError` by default; configure
 `max_consecutive=None` only when repeated handling is intentional. See the [global guard guide](docs/guards.md).
+
+Enable `app.watch_idle(interval)` to keep checking guards between tasks. See the
+[global guard guide](docs/guards.md) for idle-error reporting and recovery.
 
 ## Architecture
 

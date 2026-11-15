@@ -1,7 +1,8 @@
 from maa.pipeline import JTemplateMatch
+from maaplus import UI
 
 
-class CommonUI:
+class CommonUI(UI):
     BACK = JTemplateMatch(
         template=["common/back.png"],
         threshold=[0.85],

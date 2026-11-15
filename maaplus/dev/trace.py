@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import traceback as traceback_module
@@ -13,6 +14,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 from uuid import uuid4
+
+logger = logging.getLogger(__name__)
 
 
 def _json_default(value: Any) -> Any:
@@ -83,6 +86,7 @@ class TraceSession:
         self._sink: TaskerTraceSink | None = None
         self._tasker: Any | None = None
         self._sink_id: int | None = None
+        self._debugs: list[Any] = []
         self._closed = False
 
     @property
@@ -93,7 +97,10 @@ class TraceSession:
         self.trace.write(event, **fields)
 
     def create_debug(self, **kwargs: Any) -> Any:
-        """Create a Debug writer rooted in this session's retained evidence directory."""
+        """Create a Debug writer rooted in this session's retained evidence directory.
+
+        Recognitions a lighter ``save=`` policy buffered are flushed into failure reports.
+        """
         from ..debug import Debug
 
         kwargs.setdefault("output_dir", self.assets_dir)
@@ -101,7 +108,9 @@ class TraceSession:
         metadata = dict(kwargs.get("metadata", {}))
         metadata.setdefault("run_id", self.run_id)
         kwargs["metadata"] = metadata
-        return Debug(**kwargs)
+        debug = Debug(**kwargs)
+        self._debugs.append(debug)
+        return debug
 
     def attach(self, tasker: Any) -> int | None:
         """Attach Maa notifications and close the sink automatically with the session."""
@@ -121,6 +130,12 @@ class TraceSession:
             traceback_module.format_exception(type(error), error, error.__traceback__)
         )
         debug_paths: list[str] = []
+        # Buffered recognitions are the newest evidence; render them before reading the trace.
+        for debug in self._debugs:
+            try:
+                debug_paths.extend(str(path) for path in debug.flush())
+            except Exception:
+                logger.warning("debug flush failed during failure report", exc_info=True)
         try:
             for line in self.path.read_text(encoding="utf-8").splitlines()[-100:]:
                 record = json.loads(line)

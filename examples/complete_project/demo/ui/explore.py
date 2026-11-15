@@ -1,8 +1,9 @@
 from maa.pipeline import JCustomRecognition, JOCR, JTemplateMatch
+from maaplus import UI
 
 
 
-class ExploreUI:
+class ExploreUI(UI):
     MARKER = JTemplateMatch(
         template=["explore/marker.png"],
         threshold=[0.85],

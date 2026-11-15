@@ -13,7 +13,7 @@ import numpy
 
 from ..debug import Debug
 from ..geometry import Rect
-from ..locator import Locator, recognition_type
+from ..locator import Locator, locator_name, recognition_type
 from ..runtime import MatchResult
 from .fixtures import Fixture, FixtureSet, assert_expected
 
@@ -203,7 +203,9 @@ class Inspector:
             )
 
         elapsed_ms = (time.perf_counter() - started) * 1000
-        name = label or getattr(locator, "custom_recognition", type_name)
+        name = label if label is not None else locator_name(locator)
+        if name is None:
+            name = getattr(locator, "custom_recognition", type_name)
         annotated_path = None
         if self.debug is not None:
             annotated_path = self.debug._match(image, locator, MatchResult(detail), str(name))

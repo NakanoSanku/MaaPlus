@@ -11,17 +11,24 @@ from typing import TYPE_CHECKING, Any, Callable, cast
 from .debug import Debug
 from .geometry import PathInterpolator, Point, PointResolver, Rect
 from .interaction import InteractionConfig
-from .locator import Locator, recognition_type
+from .locator import Locator, locator_name, recognition_type
 from .timing import Timing, resolve as resolve_timing
 
 if TYPE_CHECKING:
     import numpy
 
-    from maa.define import RecognitionDetail
+    from maa.define import RecognitionDetail, RecognitionResult
 
 logger = logging.getLogger(__name__)
 recognition_logger = logging.getLogger(f"{__name__}.recognition")
 controller_logger = logging.getLogger(f"{__name__}.controller")
+
+
+def _result_attribute(result: Any, name: str) -> Any:
+    try:
+        return getattr(result, name, None)
+    except Exception:
+        return None
 
 
 @dataclass(slots=True)
@@ -41,6 +48,54 @@ class MatchResult:
         if self.detail.box is None:
             return None
         return cast(Rect, tuple(self.detail.box))
+
+    @property
+    def best(self) -> RecognitionResult | None:
+        """Native best result, when available."""
+        return _result_attribute(self.detail, "best_result")
+
+    @property
+    def text(self) -> str | None:
+        """OCR text from the native best result."""
+        text = _result_attribute(self.best, "text")
+        return text if isinstance(text, str) else None
+
+    @property
+    def score(self) -> float | None:
+        """Recognition score from the native best result."""
+        score = _result_attribute(self.best, "score")
+        try:
+            return float(score) if isinstance(score, (int, float)) and not isinstance(score, bool) else None
+        except Exception:
+            return None
+
+    def _filtered(self) -> tuple[Any, ...]:
+        try:
+            results = _result_attribute(self.detail, "filtered_results")
+            return tuple(results) if results is not None else ()
+        except Exception:
+            return ()
+
+    @property
+    def boxes(self) -> tuple[Rect, ...]:
+        """Boxes from the native filtered results."""
+        boxes: list[Rect] = []
+        for result in self._filtered():
+            try:
+                box = tuple(_result_attribute(result, "box"))
+                if len(box) == 4:
+                    boxes.append(cast(Rect, box))
+            except Exception:
+                continue
+        return tuple(boxes)
+
+    @property
+    def texts(self) -> tuple[str, ...]:
+        """OCR texts from filtered results that expose text."""
+        return tuple(
+            text for result in self._filtered()
+            if isinstance(text := _result_attribute(result, "text"), str)
+        )
 
     def __bool__(self) -> bool:
         return self.hit
@@ -116,6 +171,9 @@ class Runtime:
         """Run a MaaFramework recognition parameter against the supplied screenshot."""
         reco_type = recognition_type(locator)
         type_name = getattr(reco_type, "name", str(reco_type))
+        name = locator_name(locator)
+        if label is None:
+            label = name if name is not None else getattr(locator, "custom_recognition", type_name)
         started = time.perf_counter()
         job = self.tasker.post_recognition(reco_type, locator, image).wait()
         if not job.succeeded:
@@ -152,8 +210,9 @@ class Runtime:
         result = MatchResult(recognition, self.click_area)
         elapsed_ms = (time.perf_counter() - started) * 1000
         recognition_logger.debug(
-            "recognition type=%s locator=%r hit=%s box=%s elapsed_ms=%.1f",
+            "recognition type=%s name=%s locator=%r hit=%s box=%s elapsed_ms=%.1f",
             type_name,
+            name,
             locator,
             result.hit,
             result.box,
@@ -162,11 +221,12 @@ class Runtime:
         if self.debug is not None:
             result.debug_path = self.debug._match(
                 image, locator, result,
-                label if label is not None else getattr(locator, "custom_recognition", type_name),
+                label,
             )
         self._trace(
             "recognition",
             type=type_name,
+            name=name,
             locator=locator,
             hit=result.hit,
             box=result.box,

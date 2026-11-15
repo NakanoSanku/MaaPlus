@@ -68,6 +68,8 @@ class Scheduler:
         "_guard_last_checked",
         "_guard_cooldowns",
         "_idle_watch_interval",
+        "_idle_error",
+        "_idle_error_signature",
         "trace",
     )
 
@@ -103,6 +105,8 @@ class Scheduler:
         self._guard_last_checked: dict[Guard, float] = {}
         self._guard_cooldowns: dict[Guard, float] = {}
         self._idle_watch_interval: int | None = None
+        self._idle_error: Exception | None = None
+        self._idle_error_signature: tuple[type[Exception], str] | None = None
         for guard in guards or ():
             self.add_guard(guard)
 
@@ -186,6 +190,12 @@ class Scheduler:
         with self._condition:
             self._idle_watch_interval = interval
             self._condition.notify_all()
+
+    @property
+    def idle_error(self) -> Exception | None:
+        """Most recent idle-watch failure, cleared by a successful idle pass."""
+        with self._condition:
+            return self._idle_error
 
     @property
     def running(self) -> bool:
@@ -277,7 +287,7 @@ class Scheduler:
             else:
                 self._cancelled.discard(task)
             if self._current is not task:
-                self._executions.pop(task, None)
+                self._discard_execution_locked(task)
                 self._attempts.pop(task, None)
             self._statuses[task] = TaskStatus.CANCELLED
             self._recurring_intervals.pop(task, None)
@@ -296,7 +306,12 @@ class Scheduler:
             self._failures.pop(task, None)
             self._statuses[task] = TaskStatus.PENDING
             self._attempts[task] = 0
-            self._executions.pop(task, None)
+            if not self._running and self._current is task:
+                # Replace the stopped execution rather than coalescing an extra request
+                # behind it. A later run must start exactly one fresh execution.
+                self._current = None
+                self._current_yielded = False
+            self._discard_execution_locked(task)
             interval = self._recurring_intervals.get(task)
             if interval is not None:
                 self._scheduled = [
@@ -391,7 +406,16 @@ class Scheduler:
 
     def tick(self, task: Task) -> TaskResult:
         """Capture one fresh screenshot and invoke one task handler."""
-        return self._tick(task, ExecutionContext(task_name=task.name))
+        execution = ExecutionContext(task_name=task.name)
+        try:
+            return self._tick(task, execution)
+        finally:
+            execution._release()
+
+    def _discard_execution_locked(self, task: Task) -> None:
+        execution = self._executions.pop(task, None)
+        if execution is not None:
+            execution._release()
 
     def _tick(self, task: Task, execution: ExecutionContext) -> TaskResult:
         """Invoke one task handler with its current execution context."""
@@ -552,14 +576,17 @@ class Scheduler:
     def _check_timeout(task: Task, execution: ExecutionContext) -> None:
         if task.timeout is None:
             return
-        elapsed_ms = (monotonic() - execution.started_monotonic) * 1000
+        elapsed_ms = execution.elapsed_ms(monotonic())
         if elapsed_ms > task.timeout:
             raise TaskTimeoutError(
                 f"Task {task.name!r} exceeded timeout {task.timeout} ms "
                 f"after {elapsed_ms:.1f} ms"
             )
 
-    def run(self, *, interval: int = 0, on_started: Callable[[], None] | None = None) -> None:
+    def run(
+        self, *, interval: int = 0, on_started: Callable[[], None] | None = None,
+        max_duration: int | None = None,
+    ) -> None:
         """Run scheduled work until no work remains or ``stop()`` is called.
 
         ``interval`` is the minimum delay in milliseconds between consecutive handler invocations
@@ -567,12 +594,19 @@ class Scheduler:
         ready task may preempt the current task only after that handler explicitly returns
         ``TaskResult.YIELD``.
 
-        A scheduler containing recurring ``every()`` work remains alive until ``stop()`` is called.
+        A scheduler containing recurring ``every()`` work remains alive until ``stop()`` is called
+        or ``max_duration`` elapses. This optional wall-time limit includes pauses, caps scheduler
+        waits, and preserves unfinished executions just like ``stop()``. Zero stops before a tick.
         ``on_started`` runs after lifecycle initialization and before the first tick, allowing an
         owner to apply a pending pause or stop without racing that initialization.
         """
         if interval < 0:
             raise ValueError("interval must be >= 0")
+        if max_duration is not None and (
+            isinstance(max_duration, bool) or not isinstance(max_duration, int) or max_duration < 0
+        ):
+            raise ValueError("max_duration must be a non-negative integer in milliseconds")
+        deadline = None if max_duration is None else monotonic() + max_duration / 1000
 
         with self._condition:
             if self._running:
@@ -588,12 +622,14 @@ class Scheduler:
                 on_started()
             delay = 0
             while True:
-                task = self._wait_for_task(delay)
+                task = self._wait_for_task(delay, deadline)
                 if task is _IDLE_WATCH:
                     self._run_idle_watch()
                     delay = 0
                     continue
                 if task is None:
+                    if deadline is not None and monotonic() >= deadline:
+                        self.stop()
                     break
 
                 with self._condition:
@@ -604,6 +640,10 @@ class Scheduler:
                             attempt=self._attempts.pop(task, 0),
                         ),
                     )
+                    if self._paused:
+                        execution.suspend_timeout(monotonic())
+                    else:
+                        execution.resume_timeout(monotonic())
                     self._statuses[task] = TaskStatus.RUNNING
 
                 try:
@@ -623,7 +663,7 @@ class Scheduler:
                             logger.info("task canceled after tick task=%s", task.name)
                             self._current = None
                             self._current_yielded = False
-                            self._executions.pop(task, None)
+                            self._discard_execution_locked(task)
                             self._pending.discard(task)
                             self._statuses[task] = TaskStatus.CANCELLED
                             self._record_summary_locked(
@@ -638,7 +678,7 @@ class Scheduler:
                         logger.info("task completed task=%s", task.name)
                         self._current = None
                         self._current_yielded = False
-                        self._executions.pop(task, None)
+                        self._discard_execution_locked(task)
                         self._statuses[task] = TaskStatus.DONE
                         self._record_summary_locked(
                             task,
@@ -652,7 +692,10 @@ class Scheduler:
                             self._statuses[task] = TaskStatus.PENDING
                         delay = 0
                     elif self._current is task:
-                        self._statuses[task] = TaskStatus.RUNNING
+                        self._statuses[task] = (
+                            TaskStatus.PAUSED if self._stop_requested or self._paused
+                            else TaskStatus.RUNNING
+                        )
                         self._current_yielded = result is TaskResult.YIELD
                         if self._current_yielded:
                             logger.debug("task yielded task=%s", task.name)
@@ -673,6 +716,9 @@ class Scheduler:
                 return
             self._paused = True
             if self._current is not None:
+                execution = self._executions.get(self._current)
+                if execution is not None:
+                    execution.suspend_timeout(monotonic())
                 self._statuses[self._current] = TaskStatus.PAUSED
             self._condition.notify_all()
         logger.info("scheduler paused")
@@ -684,6 +730,9 @@ class Scheduler:
                 return
             self._paused = False
             if self._current is not None:
+                execution = self._executions.get(self._current)
+                if execution is not None:
+                    execution.resume_timeout(monotonic())
                 self._statuses[self._current] = TaskStatus.RUNNING
             self._condition.notify_all()
         logger.info("scheduler resumed")
@@ -698,6 +747,7 @@ class Scheduler:
                 execution = self._executions.get(self._current)
                 if execution is not None:
                     execution.invalidate_route()
+                    execution.suspend_timeout(monotonic())
                 self._statuses[self._current] = TaskStatus.PAUSED
             self._condition.notify_all()
         if was_running:
@@ -724,20 +774,23 @@ class Scheduler:
             self._push_schedule_locked(schedule)
             self._condition.notify_all()
 
-    def _wait_for_task(self, interval: int) -> Task | object | None:
+    def _wait_for_task(self, interval: int, deadline: float | None = None) -> Task | object | None:
         delay = interval / 1000
         interval_deadline: float | None = None
 
         with self._condition:
             while True:
-                if self._stop_requested:
+                if self._stop_requested or (deadline is not None and monotonic() >= deadline):
                     return None
 
                 while self._paused and not self._stop_requested:
-                    self._condition.wait()
+                    remaining = None if deadline is None else deadline - monotonic()
+                    if remaining is not None and remaining <= 0:
+                        return None
+                    self._condition.wait(remaining)
                     interval_deadline = None
 
-                if self._stop_requested:
+                if self._stop_requested or (deadline is not None and monotonic() >= deadline):
                     return None
 
                 self._activate_due_locked()
@@ -752,7 +805,11 @@ class Scheduler:
                         wait_for = max(0.0, self._scheduled[0][0] - monotonic())
                         if self._idle_watch_interval is not None:
                             wait_for = min(wait_for, self._idle_watch_interval / 1000)
+                    if deadline is not None:
+                        wait_for = min(wait_for, max(0.0, deadline - monotonic()))
                     woke = self._condition.wait(wait_for)
+                    if deadline is not None and monotonic() >= deadline:
+                        return None
                     if not woke and self._idle_watch_interval is not None:
                         next_deadline = self._scheduled[0][0] if self._scheduled else None
                         if next_deadline is None or next_deadline > monotonic():
@@ -773,21 +830,38 @@ class Scheduler:
                 if self._scheduled:
                     until_scheduled = max(0.0, self._scheduled[0][0] - now)
                     remaining = min(remaining, until_scheduled)
+                if deadline is not None:
+                    remaining = min(remaining, max(0.0, deadline - now))
 
                 self._condition.wait(remaining)
 
     def _run_idle_watch(self) -> None:
-        with self._condition:
-            guards = tuple(self._guards)
-        if not guards:
-            return
-        idle_task = Task("__maaplus_idle_watch__", lambda tick: TaskResult.DONE)
-        tick = Tick(runtime=self.runtime, image=self.runtime.screenshot())
-        self._run_guards(
-            idle_task,
-            tick,
-            ExecutionContext(task_name=idle_task.name),
-        )
+        try:
+            if self.guards:
+                idle_task = Task("__maaplus_idle_watch__", lambda tick: TaskResult.DONE)
+                execution = ExecutionContext(task_name=idle_task.name)
+                tick = Tick(
+                    runtime=self.runtime, image=self.runtime.screenshot(), execution=execution,
+                )
+                self._run_guards(idle_task, tick, execution)
+        except Exception as exc:
+            with self._condition:
+                signature = (type(exc), str(exc))
+                repeated = self._idle_error_signature == signature
+                self._idle_error = exc
+                self._idle_error_signature = signature
+                # A failed pass breaks the consecutive-handling sequence.
+                for guard in self._guard_streaks:
+                    self._guard_streaks[guard] = 0
+            if repeated:
+                logger.debug("idle guard watch still failing: %s: %s", type(exc).__name__, exc)
+            else:
+                logger.exception("idle guard watch failed")
+            self._trace("guard.idle_failed", error=exc)
+        else:
+            with self._condition:
+                self._idle_error = None
+                self._idle_error_signature = None
 
     def _activate_due_locked(self) -> None:
         now = monotonic()
@@ -844,6 +918,7 @@ class Scheduler:
         execution = self._executions.get(previous)
         if execution is not None:
             execution.invalidate_route()
+            execution.suspend_timeout(monotonic())
         self._suspended.append(previous)
         self._statuses[previous] = TaskStatus.PAUSED
         self._current = self._pop_ready_locked()
@@ -905,7 +980,7 @@ class Scheduler:
         if self._current is task:
             self._current = None
             self._current_yielded = False
-        self._executions.pop(task, None)
+        self._discard_execution_locked(task)
         next_attempt = execution.attempt + 1
         if next_attempt <= task.retries:
             self._attempts[task] = next_attempt

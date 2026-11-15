@@ -1,7 +1,8 @@
 from maa.pipeline import JOCR, JTemplateMatch
+from maaplus import UI
 
 
-class DrawUI:
+class DrawUI(UI):
     MARKER = JTemplateMatch(
         template=["draw/marker.png"],
         threshold=[0.85],

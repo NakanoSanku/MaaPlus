@@ -13,15 +13,17 @@ from .instances import (
     InstanceSnapshot,
     InstanceState,
 )
-from .locator import Locator
-from .routing import NavigationError, NavigationState, Navigator, RoutedTaskHandler, routed
+from .locator import Locator, UI, locator_name
+from .routing import GraphNavigator, NavigationError, NavigationState, Navigator, RoutedTaskHandler, routed
 from .runtime import MatchResult, Runtime
 from .scheduler import Scheduler
+from .scripts import Script, ScriptTimeoutError, script
 from .task import (
     ExecutionContext,
     ExecutionSummary,
     Task,
     TaskFailure,
+    TaskFailedError,
     TaskHandler,
     TaskResult,
     TaskStatus,
@@ -58,8 +60,11 @@ __all__ = [
     "InstanceSnapshot",
     "InstanceState",
     "Locator",
+    "UI",
+    "locator_name",
     "MatchResult",
     "NavigationError",
+    "GraphNavigator",
     "NavigationState",
     "Navigator",
     "PathInterpolator",
@@ -69,9 +74,13 @@ __all__ = [
     "RoutedTaskHandler",
     "Runtime",
     "Scheduler",
+    "Script",
+    "ScriptTimeoutError",
+    "script",
     "SwipeConfig",
     "Task",
     "TaskFailure",
+    "TaskFailedError",
     "TaskHandle",
     "TaskHandler",
     "TaskResult",

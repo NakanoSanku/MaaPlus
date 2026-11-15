@@ -2,10 +2,27 @@ from __future__ import annotations
 
 import random as _random
 from collections.abc import Callable
+from datetime import timedelta
 from typing import TypeAlias
 
 TimingResolver: TypeAlias = Callable[[], int]
 Timing: TypeAlias = int | TimingResolver
+
+
+def milliseconds(
+    value: int | timedelta, *, name: str = "duration", positive: bool = False,
+) -> int:
+    """Validate a duration and round to the nearest millisecond (ties up)."""
+    if isinstance(value, bool) or not isinstance(value, (int, timedelta)):
+        raise TypeError(f"{name} must be integer milliseconds or timedelta")
+    if isinstance(value, timedelta):
+        microseconds = (value.days * 86_400 + value.seconds) * 1_000_000 + value.microseconds
+        if microseconds < 0:
+            raise ValueError(f"{name} must be >= 0")
+        value = (microseconds + 500) // 1000
+    if value < 0 or (positive and value == 0):
+        raise ValueError(f"{name} must be {'> 0' if positive else '>= 0'} milliseconds")
+    return value
 
 
 def _validate_milliseconds(value: int, *, name: str) -> int:

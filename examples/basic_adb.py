@@ -8,7 +8,7 @@ from maa.tasker import Tasker
 from maa.toolkit import Toolkit
 
 from maa.pipeline import JOCR, JTemplateMatch
-from maaplus import App, CONTINUE, DONE, Tick
+from maaplus import App, CONTINUE, DONE, Tick, UI
 
 
 ROOT = Path(__file__).resolve().parent
@@ -16,7 +16,7 @@ RESOURCE_DIR = ROOT / "resource"
 DEBUG_DIR = ROOT / ".debug"
 
 
-class Login:
+class Login(UI):
     START = JTemplateMatch(
         template=["login/start.png"],
         threshold=[0.85],

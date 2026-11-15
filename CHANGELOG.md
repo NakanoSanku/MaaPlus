@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+- Added `Debug(save="all" | "hits" | "on_failure", buffer=50)`. Lighter policies keep
+  unrendered recognitions in a bounded in-memory buffer; `Debug.flush()` writes them, and
+  `TraceSession.failure_report()` flushes them into the failure bundle. Rendering every recognition
+  measured ~5x the cost of the match itself. The default stays `"all"`.
+- Added opt-in `UI` definitions, `locator_name()`, and inherited `UI.locators()` inspection without
+  changing native recognition parameters. Named captions, recognition logs, and trace events make
+  failed runs readable; explicit labels still win. Converted examples and the init scaffold.
+- Added `GraphNavigator` with ordered scene detection, deterministic shortest paths, and one action
+  per navigation tick. The complete project now uses it; custom navigators remain supported.
+- Added opt-in `script`, `Script`, and `ScriptTimeoutError` for linear test tasks, with cooperative
+  waits, clicks, sleep, explicit safe points, execution-owned generators, and UI-ownership deadlines.
+- Fixed stopped executions counting time before a later run. Added cooperative `run(max_duration=...)`
+  for bounded recurring and idle-watch tests, preserving unfinished executions. Resuming a stopped
+  task explicitly starts one fresh execution rather than queuing a duplicate behind it.
+- Persistent idle errors now log a traceback only when first seen or changed, with short debug
+  lines for repeats; traces remain per occurrence. Added `App.remove_task()` to release task names.
+- Exposed shared duration conversion as `timing.milliseconds()`, organized tests by subject, and
+  moved detailed README reference rules to the guides.
+- Idle-watch screenshot and guard failures are isolated, logged, and traced as `guard.idle_failed`.
+  `Scheduler.idle_error` exposes the latest error, cleared by a successful pass; failures reset
+  guard streaks so loop protection does not fail every subsequent interval.
+- Task timeouts exclude time suspended by preemption and scheduler pauses. Cooperative timeout
+  checks still run at tick boundaries and retain original timestamps.
+- Shipped the PEP 561 `maaplus/py.typed` marker in wheels for downstream type checking.
+- Every Tick now has an execution context (fresh and detached when constructed directly), with a
+  `tick.state` shortcut. The existing `execution` field remains supported.
+- Added read-only `MatchResult.best`, `text`, `score`, `boxes`, and `texts` accessors over native
+  recognition details, including safe handling of missing fields.
+- Repeated recognition of the same locator object within a Tick reuses its MatchResult.
+  `tick.match(locator, fresh=True)` reruns recognition and refreshes the cache on the same snapshot.
+- Added exported `TaskFailedError`, `TaskHandle.raise_for_failure()`, `App.failures`,
+  `App.raise_for_failures()`, and opt-in `App.run(raise_on_failure=True)` for test scripts.
+  Added a pytest guide and corrected installation instructions to lead with package installation.
+- **Behavior change:** App rejects duplicate task names with `ValueError`. The read-only `App.tasks`
+  mapping exposes registered handles in registration order. Direct Task/Scheduler use is unchanged.
+- App scheduling, timeout, retry, navigation, guard, and idle-watch durations accept `timedelta`
+  alongside integer milliseconds, rounded to the nearest millisecond with half milliseconds up.
+  Booleans and negative durations are rejected; core APIs retain integer milliseconds.
+- `App.task` and `App.guard` support decorator registration with typed overloads while preserving
+  the existing positional registration forms.
+
 - Studio can test every exported locator on a UI page against one fixed screenshot, with progress,
   per-item results, errors, timings, and selectable match details. Failures do not stop later items;
   users can stop after the active item. Draft edits and new screenshots invalidate old results.

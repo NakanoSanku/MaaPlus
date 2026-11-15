@@ -1,17 +1,19 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 import logging
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Any, Generic, TypeVar
+from datetime import datetime, timedelta
+from types import MappingProxyType
+from typing import Any, Generic, TypeVar, overload
 
 from .debug import Debug
 from .guard import Guard, GuardHandler
 from .interaction import InteractionConfig
 from .routing import Navigator, routed
 from .scheduler import Scheduler
-from .task import ExecutionSummary, Task, TaskFailure, TaskHandler, TaskStatus
+from .task import ExecutionSummary, Task, TaskFailedError, TaskFailure, TaskHandler, TaskStatus
+from .timing import milliseconds
 
 ContextT = TypeVar("ContextT")
 logger = logging.getLogger(__name__)
@@ -28,16 +30,16 @@ class TaskHandle:
         self.scheduler.submit(self.task)
         return self
 
-    def after(self, delay: int) -> TaskHandle:
-        self.scheduler.after(self.task, delay=delay)
+    def after(self, delay: int | timedelta) -> TaskHandle:
+        self.scheduler.after(self.task, delay=milliseconds(delay, name="delay"))
         return self
 
     def at(self, when: datetime) -> TaskHandle:
         self.scheduler.at(self.task, when=when)
         return self
 
-    def every(self, interval: int) -> TaskHandle:
-        self.scheduler.every(self.task, interval=interval)
+    def every(self, interval: int | timedelta) -> TaskHandle:
+        self.scheduler.every(self.task, interval=milliseconds(interval, name="interval", positive=True))
         return self
 
     def cancel(self) -> bool:
@@ -53,6 +55,13 @@ class TaskHandle:
     def failure(self) -> TaskFailure | None:
         """Return the last terminal failure for this task."""
         return self.scheduler.failure(self.task)
+
+    def raise_for_failure(self) -> TaskHandle:
+        """Raise for this task's retained terminal failure, or return this handle."""
+        failure = self.failure
+        if failure is not None:
+            raise TaskFailedError((failure,))
+        return self
 
     @property
     def status(self) -> TaskStatus:
@@ -71,7 +80,7 @@ class App(Generic[ContextT]):
     low-level APIs remain available for advanced use.
     """
 
-    __slots__ = ("scheduler", "navigator", "_closed")
+    __slots__ = ("scheduler", "navigator", "_closed", "_tasks")
 
     def __init__(
         self,
@@ -83,6 +92,7 @@ class App(Generic[ContextT]):
         self.scheduler = scheduler
         self.navigator = navigator
         self._closed = False
+        self._tasks: dict[str, TaskHandle] = {}
         for guard in guards or ():
             self.scheduler.add_guard(guard)
 
@@ -135,43 +145,104 @@ class App(Generic[ContextT]):
             attach_trace(tasker)
         return cls(Scheduler(runtime, trace=trace), navigator=navigator, guards=guards)
 
+    @overload
+    def guard(
+        self, name: str, handler: GuardHandler, *, priority: int = 0,
+        max_consecutive: int | None = 3, cadence: int | timedelta = 0,
+        cooldown: int | timedelta = 0,
+    ) -> Guard: ...
+
+    @overload
+    def guard(
+        self, name: str, handler: None = None, *, priority: int = 0,
+        max_consecutive: int | None = 3, cadence: int | timedelta = 0,
+        cooldown: int | timedelta = 0,
+    ) -> Callable[[GuardHandler], Guard]: ...
+
     def guard(
         self,
         name: str,
-        handler: GuardHandler,
+        handler: GuardHandler | None = None,
         *,
         priority: int = 0,
         max_consecutive: int | None = 3,
-        cadence: int = 0,
-        cooldown: int = 0,
-    ) -> Guard:
+        cadence: int | timedelta = 0,
+        cooldown: int | timedelta = 0,
+    ) -> Guard | Callable[[GuardHandler], Guard]:
         """Register one global guard checked before routed task handlers."""
+        cadence_ms = milliseconds(cadence, name="cadence")
+        cooldown_ms = milliseconds(cooldown, name="cooldown")
+        if handler is None:
+            def register(handler: GuardHandler) -> Guard:
+                return self.guard(
+                    name, handler, priority=priority, max_consecutive=max_consecutive,
+                    cadence=cadence_ms, cooldown=cooldown_ms,
+                )
+            return register
         return self.scheduler.add_guard(
             Guard(
                 name=name,
                 handler=handler,
                 priority=priority,
                 max_consecutive=max_consecutive,
-                cadence=cadence,
-                cooldown=cooldown,
+                cadence=cadence_ms,
+                cooldown=cooldown_ms,
             )
         )
+
+    @overload
+    def task(
+        self, name: str, handler: TaskHandler, *, context: ContextT | None = None,
+        priority: int = 0, timeout: int | timedelta | None = None, retries: int = 0,
+        retry_delay: int | timedelta = 0, continue_recurring: bool = False,
+        navigation_max_steps: int = 100, navigation_timeout: int | timedelta | None = 30_000,
+        yield_on_wait: bool = False,
+    ) -> TaskHandle: ...
+
+    @overload
+    def task(
+        self, name: str, handler: None = None, *, context: ContextT | None = None,
+        priority: int = 0, timeout: int | timedelta | None = None, retries: int = 0,
+        retry_delay: int | timedelta = 0, continue_recurring: bool = False,
+        navigation_max_steps: int = 100, navigation_timeout: int | timedelta | None = 30_000,
+        yield_on_wait: bool = False,
+    ) -> Callable[[TaskHandler], TaskHandle]: ...
 
     def task(
         self,
         name: str,
-        handler: TaskHandler,
+        handler: TaskHandler | None = None,
         *,
         context: ContextT | None = None,
         priority: int = 0,
-        timeout: int | None = None,
+        timeout: int | timedelta | None = None,
         retries: int = 0,
-        retry_delay: int = 0,
+        retry_delay: int | timedelta = 0,
         continue_recurring: bool = False,
         navigation_max_steps: int = 100,
-        navigation_timeout: int | None = 30_000,
+        navigation_timeout: int | timedelta | None = 30_000,
         yield_on_wait: bool = False,
-    ) -> TaskHandle:
+    ) -> TaskHandle | Callable[[TaskHandler], TaskHandle]:
+        """Register a named task, directly or as a decorator."""
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("task name must be a non-empty string")
+        if name in self._tasks:
+            raise ValueError(f"task name already registered: {name!r}")
+        timeout_ms = None if timeout is None else milliseconds(timeout, name="timeout", positive=True)
+        retry_delay_ms = milliseconds(retry_delay, name="retry_delay")
+        navigation_timeout_ms = (
+            None if navigation_timeout is None
+            else milliseconds(navigation_timeout, name="navigation_timeout", positive=True)
+        )
+        if handler is None:
+            def register(handler: TaskHandler) -> TaskHandle:
+                return self.task(
+                    name, handler, context=context, priority=priority, timeout=timeout_ms,
+                    retries=retries, retry_delay=retry_delay_ms, continue_recurring=continue_recurring,
+                    navigation_max_steps=navigation_max_steps,
+                    navigation_timeout=navigation_timeout_ms, yield_on_wait=yield_on_wait,
+                )
+            return register
         task_handler = handler
 
         if context is not None:
@@ -182,7 +253,7 @@ class App(Generic[ContextT]):
                 target=context,
                 navigator=self.navigator,
                 max_steps=navigation_max_steps,
-                timeout=navigation_timeout,
+                timeout=navigation_timeout_ms,
                 yield_on_wait=yield_on_wait,
             )
 
@@ -190,9 +261,9 @@ class App(Generic[ContextT]):
             name=name,
             handler=task_handler,
             priority=priority,
-            timeout=timeout,
+            timeout=timeout_ms,
             retries=retries,
-            retry_delay=retry_delay,
+            retry_delay=retry_delay_ms,
             continue_recurring=continue_recurring,
         )
         logger.debug(
@@ -201,10 +272,36 @@ class App(Generic[ContextT]):
             priority,
             context,
         )
-        return TaskHandle(
+        handle = TaskHandle(
             scheduler=self.scheduler,
             task=task,
         )
+        self._tasks[name] = handle
+        return handle
+
+    @property
+    def tasks(self) -> Mapping[str, TaskHandle]:
+        """Registered task handles in registration order."""
+        return MappingProxyType(self._tasks)
+
+    def remove_task(self, name: str) -> bool:
+        """Cancel a registration's work and release its name for reuse."""
+        handle = self._tasks.pop(name, None)
+        if handle is None:
+            return False
+        handle.cancel()
+        return True
+
+    @property
+    def failures(self) -> tuple[TaskFailure, ...]:
+        """Terminal task failures retained by the scheduler."""
+        return self.scheduler.failures
+
+    def raise_for_failures(self) -> None:
+        """Raise when any task has a retained terminal failure."""
+        failures = self.failures
+        if failures:
+            raise TaskFailedError(failures)
 
     @property
     def running(self) -> bool:
@@ -218,11 +315,20 @@ class App(Generic[ContextT]):
     def current(self) -> Task | None:
         return self.scheduler.current
 
-    def run(self, *, interval: int = 0, on_started: Callable[[], None] | None = None) -> None:
+    def run(
+        self, *, interval: int | timedelta = 0, on_started: Callable[[], None] | None = None,
+        raise_on_failure: bool = False,
+        max_duration: int | timedelta | None = None,
+    ) -> None:
         """Run work; ``on_started`` runs before the first tick for lifecycle coordination."""
         if self._closed:
             raise RuntimeError("App is closed")
-        self.scheduler.run(interval=interval, on_started=on_started)
+        options = {} if max_duration is None else {
+            "max_duration": milliseconds(max_duration, name="max_duration"),
+        }
+        self.scheduler.run(interval=milliseconds(interval, name="interval"), on_started=on_started, **options)
+        if raise_on_failure:
+            self.raise_for_failures()
 
     def pause(self) -> None:
         self.scheduler.pause()
@@ -233,9 +339,9 @@ class App(Generic[ContextT]):
     def stop(self) -> None:
         self.scheduler.stop()
 
-    def watch_idle(self, interval: int = 1_000) -> None:
+    def watch_idle(self, interval: int | timedelta = 1_000) -> None:
         """Keep checking global guards while no task is active."""
-        self.scheduler.watch_idle(interval)
+        self.scheduler.watch_idle(milliseconds(interval, name="idle interval", positive=True))
 
     @property
     def closed(self) -> bool:

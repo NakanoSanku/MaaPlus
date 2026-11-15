@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import deque
 from datetime import datetime, timezone
 from numbers import Integral
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from .geometry import Rect
@@ -26,15 +27,24 @@ _GREEN = (64, 224, 128)
 _BLUE = (80, 168, 255)
 _RED = (255, 96, 96)
 _OUTPUT_NAME = re.compile(r"maaplus-\d{8}T\d{12}Z-[0-9a-f]{32}\.png")
+SavePolicy = Literal["all", "hits", "on_failure"]
+_SAVE_POLICIES = ("all", "hits", "on_failure")
 
 
 class Debug:
     """Save annotated BGR screenshots as PNGs, retaining the newest ``max_images``.
 
-    Pass an instance to ``App.from_maa(debug=...)`` to capture every recognition, or call
+    Pass an instance to ``App.from_maa(debug=...)`` to capture recognitions, or call
     ``draw(image, *boxes)`` directly. Coordinates are ``(x, y, width, height)``; colors are RGB.
     The screenshot keeps its original origin and size above a separate caption panel.
     Install the optional ``maaplus[debug]`` dependency before constructing this class.
+
+    ``save`` chooses which recognitions are rendered while running: ``"all"`` (default),
+    ``"hits"``, or ``"on_failure"`` (none). Rendering a PNG costs far more than a template
+    match, so the lighter policies keep ticks fast. Recognitions that are not rendered are
+    kept in memory, newest ``buffer`` entries, and written by ``flush()``;
+    ``TraceSession.failure_report()`` flushes them into the failure bundle. The buffer holds
+    references to the tick screenshots, which MaaPlus never mutates.
     """
 
     def __init__(
@@ -45,8 +55,12 @@ class Debug:
         line_width: int = 2,
         font: str | Path | None = None,
         metadata: dict[str, Any] | None = None,
+        save: SavePolicy = "all",
+        buffer: int = 50,
     ) -> None:
-        for name, value in (("max_images", max_images), ("line_width", line_width)):
+        if save not in _SAVE_POLICIES:
+            raise ValueError(f"save must be one of {', '.join(_SAVE_POLICIES)}")
+        for name, value in (("max_images", max_images), ("line_width", line_width), ("buffer", buffer)):
             if value is None and name == "max_images":
                 continue
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -63,6 +77,8 @@ class Debug:
         self.max_images = max_images
         self.line_width = line_width
         self.metadata = dict(metadata or {})
+        self.save = save
+        self._pending: deque[tuple[numpy.ndarray, Locator, MatchResult, str]] = deque(maxlen=buffer)
         self._font = (
             ImageFont.truetype(str(font), size=16) if font else ImageFont.load_default(size=16)
         )
@@ -102,6 +118,38 @@ class Debug:
         self, image: numpy.ndarray, locator: Locator, result: MatchResult, label: str
     ) -> Path | None:
         # Diagnostics must not turn a successful recognition into a failed task.
+        if self.save == "on_failure" or (self.save == "hits" and not result.hit):
+            with self._lock:
+                self._pending.append((image, locator, result, label))
+            return None
+        return self._render_match(image, locator, result, label)
+
+    @property
+    def pending(self) -> int:
+        """Number of buffered recognitions that ``flush()`` would write."""
+        with self._lock:
+            return len(self._pending)
+
+    def flush(self) -> list[Path]:
+        """Render buffered recognitions oldest first, clear the buffer, and return the paths.
+
+        Each written path is also set as that ``MatchResult.debug_path``. Retention by
+        ``max_images`` still applies.
+        """
+        with self._lock:
+            pending = list(self._pending)
+            self._pending.clear()
+        paths = []
+        for image, locator, result, label in pending:
+            path = self._render_match(image, locator, result, label)
+            if path is not None:
+                result.debug_path = path
+                paths.append(path)
+        return paths
+
+    def _render_match(
+        self, image: numpy.ndarray, locator: Locator, result: MatchResult, label: str
+    ) -> Path | None:
         try:
             roi = _static_roi(locator, image.shape[1], image.shape[0])
             annotations = []

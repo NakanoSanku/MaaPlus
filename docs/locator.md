@@ -4,6 +4,38 @@ A Locator is a MaaFramework recognition parameter object. Import recognition typ
 `maa.pipeline`; MaaPlus passes them to the native tasker without rebuilding them. MaaPlus keeps
 `Locator` as a type annotation for the native `JRecognitionParam` union.
 
+## Named locators
+
+`UI` is an optional base class for project UI definitions:
+
+```python
+from maa.pipeline import JOCR, JTemplateMatch
+from maaplus import UI, locator_name
+
+class LoginUI(UI):
+    START = JTemplateMatch(template=["login/start.png"], threshold=[0.85])
+    CLOSE = JOCR(expected=["关闭"])
+
+assert locator_name(LoginUI.START) == "LoginUI.START"
+assert list(LoginUI.locators()) == ["START", "CLOSE"]
+```
+
+Names are registered by object identity when a subclass is created. The registry holds a strong
+reference; it never wraps, copies, or injects attributes into native recognition parameters. The
+first registered name wins when the same object is assigned to multiple attributes or classes.
+`locator_name(locator)` returns `None` for an unnamed object. Plain UI classes remain supported.
+
+`locators()` returns a fresh dictionary of attribute names to the actual native objects. It includes
+inherited definitions, in base-to-derived definition order (reverse MRO for multiple inheritance).
+Overriding an attribute replaces its value at its original position; shadowing it with a non-locator
+removes it from the result. Inherited objects retain their original registered names. Only class
+creation registers names; later attribute assignment does not rename or register a locator.
+
+Runtime debug captions default to the registered name, as does `maaplus.dev.Inspector`. An explicit
+`label=` wins, including an empty string. Unnamed locators retain the native recognition-type or
+custom-recognition-name fallback. Recognition debug logs include the registered name, and
+`recognition` trace events carry `name` (or `None`), independently of a caption override.
+
 ## Native recognition parameters
 
 ```python
@@ -28,6 +60,19 @@ The calling code is the same for every recognition type:
 if result := tick.match(START):
     result.click()
 ```
+
+`result.best` returns the native `RecognitionDetail.best_result` unchanged. `result.text` and
+`result.score` return its OCR text and recognition score when available, otherwise `None`.
+`result.boxes` and `result.texts` expose tuples of boxes and OCR texts from `filtered_results`;
+missing fields yield empty tuples. MaaPlus does not rebuild native recognition results.
+Malformed or unavailable native fields are ignored by these convenience accessors.
+
+Within a Tick, recognition is memoized by locator object identity. Reusing the same locator returns
+the same `MatchResult`, including a miss. `tick.match(START, fresh=True)` reruns recognition against
+that Tick's fixed screenshot and replaces the cached result. A new Tick always has an empty cache.
+Separate locator objects have separate cache entries, even with identical parameters. Cached calls
+keep the first label and artifact; use `fresh=True` to produce another recognition artifact. Failed
+recognition calls that raise are not cached. Actions never replace the fixed screenshot.
 
 ## Ordered fallback with JOr
 

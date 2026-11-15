@@ -90,3 +90,70 @@ class DebugTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _match_runtime(debug, hits):
+    """Runtime whose native recognition returns the given hit flags in order."""
+    details = iter(SimpleNamespace(hit=hit, box=(1, 1, 2, 2) if hit else None) for hit in hits)
+
+    def post_recognition(*args, **kwargs):
+        job = Mock(succeeded=True)
+        job.wait.return_value = job
+        job.get.return_value = SimpleNamespace(nodes=[SimpleNamespace(recognition=next(details))])
+        return job
+
+    tasker = Mock()
+    tasker.post_recognition.side_effect = post_recognition
+    return Runtime(tasker=tasker, controller=object(), debug=debug)
+
+
+@unittest.skipIf(Image is None, "Pillow extra is not installed")
+class DebugSavePolicyTests(unittest.TestCase):
+    def test_rejects_unknown_policy_and_buffer(self) -> None:
+        with self.assertRaises(ValueError):
+            Debug(".", save="misses")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            Debug(".", buffer=0)
+
+    def test_hits_policy_writes_hits_and_buffers_misses(self) -> None:
+        image = numpy.zeros((8, 8, 3), dtype=numpy.uint8)
+        with tempfile.TemporaryDirectory() as directory:
+            debug = Debug(directory, save="hits")
+            runtime = _match_runtime(debug, [True, False])
+            hit = runtime.match(JTemplateMatch(template=["a.png"]), image)
+            miss = runtime.match(JTemplateMatch(template=["b.png"]), image)
+            self.assertTrue(hit.debug_path.is_file())
+            self.assertIsNone(miss.debug_path)
+            self.assertEqual(debug.pending, 1)
+            self.assertEqual(len(list(Path(directory).glob("maaplus-*.png"))), 1)
+            paths = debug.flush()
+            self.assertEqual(paths, [miss.debug_path])
+            self.assertTrue(miss.debug_path.is_file())
+            self.assertEqual(debug.pending, 0)
+
+    def test_on_failure_policy_writes_nothing_and_keeps_newest_buffer(self) -> None:
+        image = numpy.zeros((8, 8, 3), dtype=numpy.uint8)
+        with tempfile.TemporaryDirectory() as directory:
+            debug = Debug(directory, save="on_failure", buffer=2)
+            runtime = _match_runtime(debug, [True, False, True])
+            results = [runtime.match(JTemplateMatch(template=[f"{i}.png"]), image) for i in range(3)]
+            self.assertFalse(list(Path(directory).glob("*.png")))
+            self.assertTrue(all(result.debug_path is None for result in results))
+            paths = debug.flush()
+            self.assertEqual(len(paths), 2)
+            self.assertIsNone(results[0].debug_path)
+            self.assertEqual([results[1].debug_path, results[2].debug_path], paths)
+
+    def test_failure_report_flushes_buffered_recognitions(self) -> None:
+        from maaplus.dev import TraceSession
+        image = numpy.zeros((8, 8, 3), dtype=numpy.uint8)
+        with tempfile.TemporaryDirectory() as directory:
+            with TraceSession(directory) as session:
+                debug = session.create_debug(save="on_failure")
+                runtime = _match_runtime(debug, [False])
+                runtime.match(JTemplateMatch(template=["gone.png"]), image)
+                report = session.failure_report("task", RuntimeError("boom"), attempts=1)
+                summary = json.loads((report.parent / "summary.json").read_text(encoding="utf-8"))
+                self.assertEqual(len(summary["debug_paths"]), 1)
+                self.assertTrue(Path(summary["debug_paths"][0]).is_file())
+                self.assertEqual(debug.pending, 0)

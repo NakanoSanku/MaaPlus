@@ -163,3 +163,26 @@ _Avoid_: Retry count, task cancellation
 **Image format**:
 The channel ordering and color interpretation attached to a screenshot supplied for recognition.
 _Avoid_: Resolution, fixture type
+
+**Named locator**:
+A locator with a project-defined name that connects recognition evidence to the UI definition that
+the application author uses.
+_Avoid_: Wrapped locator, recognition type
+
+**UI definition**:
+A named collection of visual evidence declarations for one part of an application's interface.
+_Avoid_: Scene state, controller
+
+**Scene graph**:
+The application's declared scenes and directed actions that connect them, used to restore a task's
+required context one observation at a time.
+_Avoid_: Scheduler state, task sequence
+
+**Script**:
+A finite task written as ordered expectations and actions, advancing across observations and
+declaring safe handoff points explicitly.
+_Avoid_: Blocking procedure, background thread
+
+**Script deadline**:
+The limit on how long a script waits for visual evidence while its execution owns the UI.
+_Avoid_: Recognition miss, scheduler interval

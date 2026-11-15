@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import logging
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, auto
 from time import monotonic
 from typing import Generic, Protocol, TypeVar
 
 from .task import TaskHandler, TaskResult
+from .locator import Locator
 from .tick import Tick
 
 ContextT = TypeVar("ContextT")
@@ -34,6 +37,69 @@ class Navigator(Protocol[ContextT]):
     """
 
     def ensure(self, target: ContextT, tick: Tick) -> NavigationState: ...
+
+
+class GraphNavigator(Generic[ContextT]):
+    """Stateless scene detection and shortest-path navigation, one action per tick."""
+
+    def __init__(self, *, on_unknown: Callable[[Tick], None] | None = None) -> None:
+        self.on_unknown = on_unknown
+        self._scenes: dict[ContextT, Locator | Callable[[Tick], bool]] = {}
+        self._links: dict[ContextT, list[tuple[ContextT, Locator | Callable[[Tick], object]]]] = {}
+
+    def scene(
+        self, scene: ContextT, marker: Locator | Callable[[Tick], bool],
+    ) -> GraphNavigator[ContextT]:
+        if scene in self._scenes:
+            raise ValueError(f"scene already registered: {scene!r}")
+        self._scenes[scene] = marker
+        self._links[scene] = []
+        return self
+
+    def link(
+        self, source: ContextT, target: ContextT, action: Locator | Callable[[Tick], object],
+    ) -> GraphNavigator[ContextT]:
+        if source not in self._scenes or target not in self._scenes:
+            raise ValueError("link endpoints must be registered scenes")
+        if source == target:
+            raise ValueError("a scene cannot link to itself")
+        self._links[source].append((target, action))
+        return self
+
+    def detect(self, tick: Tick) -> ContextT | None:
+        """Return the first registered scene whose marker hits on this snapshot."""
+        for scene, marker in self._scenes.items():
+            hit = marker(tick) if callable(marker) else tick.match(marker)
+            if hit:
+                return scene
+        return None
+
+    def ensure(self, target: ContextT, tick: Tick) -> NavigationState:
+        if target not in self._scenes:
+            raise ValueError(f"target scene is not registered: {target!r}")
+        current = self.detect(tick)
+        if current is None:
+            if self.on_unknown is not None:
+                self.on_unknown(tick)
+            return NavigationState.WAITING
+        if current == target:
+            return NavigationState.READY
+
+        visited = {current}
+        pending = deque((neighbor, action) for neighbor, action in self._links[current])
+        while pending:
+            scene, first_action = pending.popleft()
+            if scene in visited:
+                continue
+            visited.add(scene)
+            if scene == target:
+                if callable(first_action):
+                    first_action(tick)
+                elif result := tick.match(first_action):
+                    result.click()
+                return NavigationState.WAITING
+            pending.extend((neighbor, first_action) for neighbor, _ in self._links[scene])
+        return NavigationState.FAILED
 
 
 @dataclass(slots=True)

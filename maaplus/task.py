@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum, auto
@@ -40,7 +41,7 @@ class ExecutionContext:
 
     task_name: str
     attempt: int = 0
-    state: dict[str, Any] = field(default_factory=dict)
+    state: dict[object, Any] = field(default_factory=dict)
     started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     started_monotonic: float = field(default_factory=monotonic, repr=False)
     # Scheduler-owned routing state. It is cleared when a suspended task is
@@ -49,6 +50,38 @@ class ExecutionContext:
     route_ready: bool = False
     route_steps: int = 0
     route_started_monotonic: float | None = None
+    excluded_seconds: float = field(default=0.0, init=False, repr=False)
+    _excluded_since: float | None = field(default=None, init=False, repr=False)
+    _cleanups: list[Callable[[], None]] = field(
+        default_factory=list, init=False, repr=False, compare=False,
+    )
+
+    def _release(self) -> None:
+        """Release execution-owned resources at a terminal boundary."""
+        cleanups, self._cleanups = self._cleanups, []
+        for cleanup in cleanups:
+            try:
+                cleanup()
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "execution cleanup failed task=%s", self.task_name, exc_info=True,
+                )
+
+    def suspend_timeout(self, now: float) -> None:
+        """Exclude time until this execution owns the UI again."""
+        if self._excluded_since is None:
+            self._excluded_since = now
+
+    def resume_timeout(self, now: float) -> None:
+        """Finish a suspended interval without changing the start timestamp."""
+        if self._excluded_since is not None:
+            self.excluded_seconds += now - self._excluded_since
+            self._excluded_since = None
+
+    def elapsed_ms(self, now: float) -> float:
+        """Return execution time excluding preemption and scheduler pauses."""
+        end = now if self._excluded_since is None else self._excluded_since
+        return (end - self.started_monotonic - self.excluded_seconds) * 1000
 
     def invalidate_route(self) -> None:
         """Require context restoration before this execution runs again."""
@@ -83,6 +116,20 @@ class ExecutionSummary:
 
 class TaskTimeoutError(TimeoutError):
     """Raised when a task execution exceeds its configured deadline."""
+
+
+class TaskFailedError(RuntimeError):
+    """One or more tasks have retained terminal failures."""
+
+    def __init__(self, failures: tuple[TaskFailure, ...]) -> None:
+        self.failures = tuple(failures)
+        message = "; ".join(
+            f"{failure.task_name!r}: {type(failure.error).__name__}: {failure.error}"
+            for failure in self.failures
+        )
+        super().__init__(f"Tasks failed: {message}")
+        if self.failures:
+            self.__cause__ = self.failures[0].error
 
 
 TaskHandler: TypeAlias = Callable[[Tick], TaskResult]

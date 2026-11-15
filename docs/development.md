@@ -127,7 +127,41 @@ the trace carries full history.
 
 Periodic tasks pause after terminal failure. Call `handle.resume()` to restart with fresh state,
 or explicitly set `continue_recurring=True` for a task that is safe to repeat after failure.
-Task timeouts are cooperative and checked at tick boundaries.
+Task timeouts are cooperative and checked at tick boundaries. They count time while the execution
+owns the UI, including screenshots, guards, navigation, handlers, and intervals between its ticks.
+Time suspended by preemption, scheduler pauses, and time between `stop()` and a later `run()` are excluded.
+Overlapping suspension and pause intervals are excluded once. `ExecutionContext.elapsed_ms(now)`
+reports this elapsed time from a monotonic timestamp without changing `started_at` or
+`started_monotonic`.
+
+Every Tick has an `ExecutionContext`. A directly constructed Tick receives its own detached context
+unless `execution=` is explicitly supplied. `tick.state` aliases `tick.context.state`; execution
+state accepts private non-string keys as well as application keys. The `execution` field remains
+available for explicit context injection.
+
+`app.tasks` is a live, read-only mapping of handles in registration order. Duplicate names raise
+`ValueError`, even after cancellation. `app.remove_task(name)` cancels all of that registration's
+work and unregisters its name, returning `True`, or `False` when unknown. Removal of a running
+task takes effect after its current tick; a new registration with that name is a separate Task.
+Direct Task/Scheduler users may still use duplicate task names.
+
+For automated tests, use `app.run(raise_on_failure=True)` to raise `TaskFailedError` after the loop
+returns with retained terminal failures. `app.failures`, `app.raise_for_failures()`, and
+`handle.raise_for_failure()` support explicit inspection. See [Using MaaPlus from pytest](testing.md).
+
+## Durations
+
+App duration arguments accept integer milliseconds or `datetime.timedelta`: task `timeout`,
+`retry_delay`, `navigation_timeout`, scheduling `after` and `every`, guard `cadence` and `cooldown`,
+`run(interval=..., max_duration=...)`, and `watch_idle`. Script helper durations use the same rules.
+The public `timing.milliseconds(value, name="duration", positive=False)` performs the conversion.
+
+Durations round to the nearest millisecond, with half milliseconds rounded up. Booleans, other
+numeric types, strings, and negative durations are rejected, including negative timedeltas that
+would otherwise round to zero. Positive intervals and task/navigation deadlines must remain at
+least one millisecond after rounding. Delay, cadence, cooldown, run interval, and `max_duration`
+may be zero. `None` disables optional deadlines. The core `Task`, `Guard`, and `Scheduler` still
+use integer milliseconds.
 
 ## Read-only device diagnosis
 

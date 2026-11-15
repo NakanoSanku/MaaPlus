@@ -26,7 +26,8 @@ app.guard("notice", notice_guard, priority=100)
 ```
 
 Use `cadence` to limit how often an expensive check runs and `cooldown` to leave a short gap after
-it handles a condition. Both are milliseconds; zero keeps the default per-tick behavior:
+it handles a condition. App arguments accept integer milliseconds or `datetime.timedelta`; zero
+keeps the default per-tick behavior:
 
 ```python
 app.guard("notice", notice_guard, priority=100, cadence=250, cooldown=500)
@@ -56,7 +57,16 @@ keep it alive and run the guards periodically between tasks. This is useful for 
 can appear while the application is otherwise waiting; stop the app or its instance manager when
 the watcher should end.
 
+Idle-watch errors, including `ABORT`, `GuardLoopError`, handler exceptions, and screenshot failures,
+are logged and traced as `guard.idle_failed` without stopping the scheduler. A failed idle pass
+resets guard streaks so loop protection can start a new sequence. `app.scheduler.idle_error` is a
+read-only view of the most recent idle-watch exception, cleared after a successful idle pass. Idle
+errors are separate from terminal task failures and do not appear in `app.failures`.
+The first idle error logs a traceback. While the same error type and message persist, subsequent
+passes log one short debug line; a changed error or a successful intervening pass resets this
+suppression. Trace events remain per occurrence.
+
 Register guards at application setup or pass them through `App.from_maa(..., guards=[...])` and
 `App.from_runtime(..., guards=[...])`. Use cheap `JTemplateMatch` or `JColorMatch` locators for frequent guards and
-reserve OCR for conditions that need it. Guards run only when the scheduler has an active tick; an
-idle scheduler does not capture screenshots for monitoring.
+reserve OCR for conditions that need it. Without `watch_idle()`, an idle scheduler does not capture
+screenshots for monitoring.
