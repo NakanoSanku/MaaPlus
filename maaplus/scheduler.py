@@ -589,10 +589,10 @@ class Scheduler:
     ) -> None:
         """Run scheduled work until no work remains or ``stop()`` is called.
 
-        ``interval`` is the minimum delay in milliseconds between consecutive handler invocations
-        of the same task. A newly selected or preempting task runs immediately. A higher-priority
-        ready task may preempt the current task only after that handler explicitly returns
-        ``TaskResult.YIELD``.
+        ``interval`` is the default delay in milliseconds between consecutive invocations of the
+        same task. A handler may shorten it once with ``Tick.expedite_next_tick``. A newly selected
+        or preempting task runs immediately. A higher-priority ready task may preempt the current
+        task only after that handler explicitly returns ``TaskResult.YIELD``.
 
         A scheduler containing recurring ``every()`` work remains alive until ``stop()`` is called
         or ``max_duration`` elapses. This optional wall-time limit includes pauses, caps scheduler
@@ -644,6 +644,7 @@ class Scheduler:
                         execution.suspend_timeout(monotonic())
                     else:
                         execution.resume_timeout(monotonic())
+                    execution._next_tick_delay_ms = None
                     self._statuses[task] = TaskStatus.RUNNING
 
                 try:
@@ -699,7 +700,8 @@ class Scheduler:
                         self._current_yielded = result is TaskResult.YIELD
                         if self._current_yielded:
                             logger.debug("task yielded task=%s", task.name)
-                        delay = interval
+                        requested_delay = execution._next_tick_delay_ms
+                        delay = interval if requested_delay is None else min(interval, requested_delay)
                     self._condition.notify_all()
         finally:
             with self._condition:

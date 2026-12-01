@@ -48,6 +48,13 @@ class Tick:
         """Mutable state owned by this execution."""
         return self.context.state
 
+    def expedite_next_tick(self, delay_ms: int = 0) -> None:
+        """Cap the scheduler delay before the next tick of this task, once."""
+        if type(delay_ms) is not int or delay_ms < 0:
+            raise ValueError("delay_ms must be a non-negative integer")
+        previous = self.context._next_tick_delay_ms
+        self.context._next_tick_delay_ms = delay_ms if previous is None else min(previous, delay_ms)
+
     def match(
         self, locator: Locator, *, label: str | None = None, fresh: bool = False,
     ) -> MatchResult:

@@ -51,6 +51,7 @@ class ExecutionContext:
     route_steps: int = 0
     route_started_monotonic: float | None = None
     excluded_seconds: float = field(default=0.0, init=False, repr=False)
+    _next_tick_delay_ms: int | None = field(default=None, init=False, repr=False)
     _excluded_since: float | None = field(default=None, init=False, repr=False)
     _cleanups: list[Callable[[], None]] = field(
         default_factory=list, init=False, repr=False, compare=False,

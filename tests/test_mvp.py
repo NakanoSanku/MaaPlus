@@ -390,6 +390,38 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(order, ["battle-1", "battle-2", "timed", "battle-3"])
         self.assertEqual(runtime.frames, 4)
 
+    def test_expedited_tick_still_checks_for_preemption_and_only_shortens_one_delay(self) -> None:
+        delays: list[int] = []
+        order: list[str] = []
+
+        class RecordingScheduler(Scheduler):
+            def _wait_for_task(self, interval, deadline=None):
+                delays.append(interval)
+                return super()._wait_for_task(0, deadline)
+
+        runtime = FakeRuntime()
+        scheduler = RecordingScheduler(runtime)
+        timed = Task("timed", lambda tick: order.append("timed") or TaskResult.DONE, priority=100)
+
+        def handler(tick: Tick) -> TaskResult:
+            turn = tick.state.get("turn", 0) + 1
+            tick.state["turn"] = turn
+            order.append(f"normal-{turn}")
+            if turn == 1:
+                scheduler.after(timed, delay=0)
+                tick.expedite_next_tick()
+                return TaskResult.YIELD
+            if turn == 2:
+                tick.expedite_next_tick(150)
+            return TaskResult.CONTINUE if turn < 4 else TaskResult.DONE
+
+        scheduler.submit(Task("normal", handler, priority=10))
+        scheduler.run(interval=500)
+
+        self.assertEqual(order, ["normal-1", "timed", "normal-2", "normal-3", "normal-4"])
+        self.assertEqual(delays, [0, 0, 0, 150, 500, 0])
+        self.assertEqual(runtime.frames, 5)
+
     def test_due_after_task_preempts_current_task_after_yield(self) -> None:
         runtime = FakeRuntime()
         scheduler = Scheduler(runtime)
