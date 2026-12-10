@@ -1,1 +1,0 @@
-"""Complete MaaPlus application example."""

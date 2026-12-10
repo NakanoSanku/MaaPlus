@@ -71,17 +71,6 @@ To build a wheel and source archive:
 uv build
 ```
 
-For visual UI authoring, screenshot capture, and native recognition validation, use the separate
-[MaaPlus Studio package](studio/README.md):
-
-```bash
-uv sync --project studio --locked --dev
-uv run --project studio maaplus-studio --project examples/complete_project
-```
-
-Studio manages versioned configuration and generates normal Python UI classes. Its web dependencies
-and release package are independent of MaaPlus.
-
 ## Quick start
 
 Define UI elements with normal MaaFramework recognition parameters:
@@ -147,15 +136,13 @@ def enter_lobby(s: Script):
 
 Scripts run under a Scheduler and keep the same Tick, guard, routing, and priority rules. After an
 action, `yield` before matching again. Use state-machine handlers for long-running loop tasks that
-need fine-grained safe points. See [scripts and deadlines](docs/scripts.md).
+need fine-grained safe points.
 
 ### Connect and run
 
 Create and connect the controller with MaaFramework's native API: `AdbController` for Android or
 `Win32Controller` for Windows. The application also creates the `Tasker` and loads the `Resource`.
-`App.from_maa()` binds these prepared objects and adds MaaPlus task scheduling. See
-[`examples/basic_adb.py`](examples/basic_adb.py) for complete ADB initialization and the
-[controller setup guide](docs/development.md#native-controller-setup) for the shared boundary.
+`App.from_maa()` binds these prepared objects and adds MaaPlus task scheduling.
 
 Register and run the task:
 
@@ -175,7 +162,7 @@ with App.from_maa(
 That is enough for a basic MaaPlus application.
 
 The optional `UI` base gives locators names such as `LoginUI.START` in debug captions, logs, and
-traces. Plain classes still work. See [named locators and inspection](docs/locator.md#named-locators).
+traces. Plain classes still work.
 
 ## Multiple device instances
 
@@ -209,8 +196,7 @@ with InstanceManager(build_app, max_workers=2) as fleet:
 The manager rejects duplicate instance names and device identifiers, keeps per-instance artifact
 directories, and exposes lifecycle state and health through `fleet.instances` or
 `fleet.snapshot(name)` (`health`, `failed_tasks`, and `current_task`). It uses a bounded thread
-executor in the current release. See the [multiple device guide](docs/instances.md) for the factory
-contract and isolation rules.
+executor in the current release.
 
 ## Bounding-box debugging
 
@@ -244,8 +230,6 @@ path = tick.draw((100, 200, 80, 40), label="battle probe")
 
 The PNG also stores the full coordinates and label as `maaplus` metadata. Draw failures are logged
 and do not stop a recognition tick; explicit `tick.draw()` validation errors are raised.
-
-See the [bounding-box debugging guide](docs/debugging.md) for retention, ROI, and output details.
 
 ## Task and TaskHandler
 
@@ -313,11 +297,10 @@ app.task("collect", collect, timeout=60_000, retries=2, retry_delay=500)
 
 Task failures are isolated from independent work. Inspect `handle.failure`, `handle.status`, and
 `handle.last_execution`, or restart with fresh execution state using `handle.resume()`. Timeouts
-count time owning the UI. See [execution lifecycle and timeout rules](docs/development.md#task-lifecycle).
+count time owning the UI.
 
 Use `app.run(raise_on_failure=True)` to raise `TaskFailedError` after the scheduler loop returns
 when terminal failures remain. Use `max_duration=5_000` to bound recurring or idle-watch tests.
-See [Using MaaPlus from pytest](docs/testing.md) for explicit failure checks.
 
 Periodic tasks pause after a terminal failure by default. Opt into continued periodic attempts only
 when the task is safe to repeat:
@@ -353,8 +336,7 @@ if tick.match(UI.B):
 You do not need to pass `runtime` and `image` through application code.
 
 Every Tick has an execution context; `tick.state` is a shortcut for its state. Repeated matches of
-the same locator reuse that Tick's result. See [recognition caching](docs/locator.md) and
-[execution contexts](docs/development.md#task-lifecycle) for direct Tick construction and cache rules.
+the same locator reuse that Tick's result.
 
 Actions do not replace the current tick image. After a click or swipe, return from the handler and observe the resulting UI from a fresh screenshot on a later tick.
 
@@ -377,7 +359,6 @@ if button := tick.match(UI.BUTTON):
 ```
 
 Read OCR text with `result.text` or inspect `result.best`, `score`, `boxes`, and `texts`.
-See [native result accessors](docs/locator.md) for availability and fallback rules.
 
 ## TaskResult: CONTINUE, YIELD, DONE
 
@@ -468,8 +449,7 @@ draw.every(timedelta(hours=1))
 draw.after(timedelta(seconds=30))
 ```
 
-The same duration format works across App timing options. See
-[duration conversion and validation](docs/development.md#durations) for the complete rules.
+The same duration format works across App timing options.
 
 You can also schedule a wall-clock datetime:
 
@@ -518,7 +498,6 @@ nav.link(Scene.DRAW, Scene.HOME, CommonUI.BACK)
 ```
 
 It detects the current scene on each navigation tick and takes one step along a shortest path.
-See [graph navigation](docs/navigation.md) for detection order, unknown screens, and validation.
 
 ### Custom navigator
 
@@ -697,8 +676,6 @@ Keep the boundaries simple:
 - Task registration owns priorities and trigger policy.
 - Scheduler stays unaware of application scenes.
 
-See `examples/complete_project/` for a copyable project structure.
-
 ## Advanced API
 
 The high-level API is a facade over a small core, not a second execution engine.
@@ -808,10 +785,9 @@ app.guard("notice", notice_guard, priority=100)
 `INVALIDATE` when recovery changes the scene and routing must run again. Return `ABORT` for a fatal
 condition. Guards run in descending priority order and stop after the first non-`IGNORE` result. A
 guard that handles too many consecutive ticks raises `GuardLoopError` by default; configure
-`max_consecutive=None` only when repeated handling is intentional. See the [global guard guide](docs/guards.md).
+`max_consecutive=None` only when repeated handling is intentional.
 
-Enable `app.watch_idle(interval)` to keep checking guards between tasks. See the
-[global guard guide](docs/guards.md) for idle-error reporting and recovery.
+Enable `app.watch_idle(interval)` to keep checking guards between tasks.
 
 ## Architecture
 
@@ -839,20 +815,3 @@ Enable `app.watch_idle(interval)` to keep checking guards between tasks. See the
 ```
 
 The core rule remains: remove application boilerplate without rebuilding MaaFramework itself.
-
-## Examples
-
-- `examples/basic_adb.py` — minimal first-contact example.
-- `examples/complete_project/` — recommended multi-task project structure with navigation, preemption, and recurring work.
-- [Custom recognition example](examples/complete_project/CUSTOM_RECOGNITION.md) — an application-owned multi-point color recognizer using MaaFramework's native interfaces.
-- [Development workflow](docs/development.md) — fixture inspection, controller adapters, traces, and project scaffolding.
-- [Global guards](docs/guards.md) — cross-task popup and exceptional UI handling.
-- [Offline example](examples/fixture_project/README.md) — recognition, assertions, task state, and trace without a device.
-
-## Tests
-
-```bash
-uv run pytest
-```
-
-See [CHANGELOG.md](CHANGELOG.md) for the release history.

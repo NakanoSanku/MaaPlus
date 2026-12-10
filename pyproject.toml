@@ -28,12 +28,7 @@ Issues = "https://github.com/NakanoSanku/MaaPlus/issues"
 [project.scripts]
 maaplus = "maaplus.cli:main"
 
-[tool.pytest.ini_options]
-testpaths = ["tests", "examples/complete_project/tests"]
-addopts = "-ra"
-
 [dependency-groups]
 dev = [
-    "pytest>=8.0",
     "pillow>=12.3.0",
 ]

@@ -1,1 +1,0 @@
-"""Recognition-only UI definitions."""
