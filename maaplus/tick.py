@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 from .geometry import PathInterpolator, Point, PointResolver, Rect
 from .locator import _RECOGNITION_TYPES, Locator
 from .runtime import MatchResult, Runtime
-from .timing import Timing, milliseconds, resolve as resolve_timing
+from .timing import Timing, resolve as resolve_timing
 
 if TYPE_CHECKING:
     import numpy
@@ -54,8 +54,6 @@ class Tick:
             from .task import ExecutionContext
 
             object.__setattr__(self, "execution", ExecutionContext(task_name="<detached>"))
-        # One Tick is one observed frame for ``stable()``, whoever constructs it.
-        self.context._tick_seq += 1
 
     @property
     def context(self) -> ExecutionContext:
@@ -91,56 +89,6 @@ class Tick:
         if not result.hit:
             self.context._cooldowns.pop((_BY_IDENTITY, id(locator)), None)
         return result
-
-    def stable(
-        self,
-        locator: Locator,
-        *,
-        frames: int = 2,
-        duration: int | timedelta = 0,
-        drift: int = 2,
-        label: str | None = None,
-        fresh: bool = False,
-    ) -> MatchResult | None:
-        """Return the match only once the element has stopped moving.
-
-        The locator must hit on ``frames`` consecutive ticks, for at least ``duration``, with no
-        box coordinate changing by more than ``drift`` pixels between frames. Until then, and on
-        a miss, the result is ``None``. Calling this again within the same tick does not count
-        another frame.
-        """
-        if isinstance(frames, bool) or not isinstance(frames, int) or frames < 1:
-            raise ValueError("frames must be a positive integer")
-        if isinstance(drift, bool) or not isinstance(drift, int) or drift < 0:
-            raise ValueError("drift must be a non-negative integer")
-        duration_ms = milliseconds(duration, name="duration")
-
-        from .task import _Stability
-
-        result = self.match(locator, label=label, fresh=fresh)
-        context = self.context
-        key = id(locator)
-        box = result.box if result.hit else None
-        if box is None:
-            context._stability.pop(key, None)
-            context._cooldowns.pop((_BY_IDENTITY, key), None)
-            return None
-
-        now = self._now_ms()
-        current = tuple(box)
-        record = context._stability.get(key)
-        if record is None or any(abs(a - b) > drift for a, b in zip(current, record.box)):
-            # First sighting, or still moving: this frame starts a new streak.
-            record = _Stability(locator, current, 1, now, context._tick_seq)
-            context._stability[key] = record
-        elif record.tick_seq != context._tick_seq:
-            record.hits += 1
-            record.box = current
-            record.tick_seq = context._tick_seq
-
-        if record.hits >= frames and now - record.first_seen_ms >= duration_ms:
-            return result
-        return None
 
     def cooldown(
         self, key: object, delay: Timing | timedelta | Sequence[Timing | timedelta],

@@ -322,24 +322,6 @@ Click and swipe options describe the physical input only (`duration`, the point 
 path `interpolation`). To wait for the UI to react, return `CONTINUE.after(...)` instead of
 sleeping inside the action.
 
-### Stable matches
-
-A button that is still sliding or fading in can be recognized before it is ready to be tapped.
-`tick.stable()` returns the match only after the element has held still:
-
-```python
-def claim(tick):
-    if button := tick.stable(UI.CLAIM, frames=3, duration=300):
-        button.click()
-        return CONTINUE.after(500)
-    return CONTINUE
-```
-
-The locator must hit on `frames` consecutive ticks (default 2), for at least `duration`
-milliseconds, with no box coordinate moving more than `drift` pixels (default 2) between frames.
-Until then, and on a miss, it returns `None`. Movement or a miss restarts the count. Calling it
-twice in one tick counts one frame.
-
 ### Action cooldown and backoff
 
 `tick.cooldown(key, delay)` answers "may this action run now?" and starts the wait when it says
@@ -350,19 +332,19 @@ def confirm(tick):
     if button := tick.match(UI.CONFIRM):
         if tick.cooldown(UI.CONFIRM, (400, 800, 1_500)):
             button.click()
-        return CONTINUE
+        return CONTINUE.after(100)
     return DONE
 ```
 
 A single delay such as `500`, a `timedelta`, or `timing.random(400, 600)` gives a fixed cooldown.
 A sequence gives stepped backoff: the first tap is immediate, the next waits 400 ms, then 800 ms,
-then 1 500 ms for every tap after that. When the key is a locator, a miss in `tick.match()` or
-`tick.stable()` resets it, so the sequence starts over the next time the element appears. Any
-other hashable key works too; clear it yourself with `tick.reset_cooldown(key)`.
+then 1 500 ms for every tap after that. When the key is a locator, a miss in `tick.match()`
+resets it, so the sequence starts over the next time the element appears. Any other hashable key
+works too; clear it yourself with `tick.reset_cooldown(key)`.
 
-Both helpers measure time on the execution clock, which excludes scheduler pauses and time spent
-preempted. Their records are cleared when the task is preempted, the scheduler stops, or a guard
-returns `INVALIDATE`, because the screen may have changed in the meantime.
+Cooldowns are measured on the execution clock, which excludes scheduler pauses and time spent
+preempted. They are cleared when the task is preempted, the scheduler stops, or a guard returns
+`INVALIDATE`, because the screen may have changed in the meantime.
 
 ## TaskResult: CONTINUE, YIELD, DONE
 

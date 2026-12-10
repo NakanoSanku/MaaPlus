@@ -60,17 +60,6 @@ class TaskStatus(Enum):
 
 
 @dataclass(slots=True)
-class _Stability:
-    """Consecutive-frame observation of one locator."""
-
-    locator: Any  # Strong reference keeps the id() key from being reused.
-    box: tuple[int, ...]
-    hits: int
-    first_seen_ms: float
-    tick_seq: int
-
-
-@dataclass(slots=True)
 class _Cooldown:
     """Backoff position for one action key."""
 
@@ -97,9 +86,6 @@ class ExecutionContext:
     route_started_ms: float | None = None
     excluded_seconds: float = field(default=0.0, init=False, repr=False)
     _excluded_since: float | None = field(default=None, init=False, repr=False)
-    # Bumped once per Tick so repeated calls inside one tick observe the same frame once.
-    _tick_seq: int = field(default=0, init=False, repr=False)
-    _stability: dict[int, _Stability] = field(default_factory=dict, init=False, repr=False)
     _cooldowns: dict[object, _Cooldown] = field(default_factory=dict, init=False, repr=False)
 
     def suspend_timeout(self, now: float) -> None:
@@ -124,8 +110,7 @@ class ExecutionContext:
         self.route_steps = 0
         self.route_started_ms = None
         # The screen may have changed while another owner had the UI, so earlier
-        # observations and action pacing no longer describe it.
-        self._stability.clear()
+        # action pacing no longer describes it.
         self._cooldowns.clear()
 
 
