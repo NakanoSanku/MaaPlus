@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Iterable, Mapping
+from datetime import timedelta
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as _FutureTimeoutError
 from dataclasses import dataclass, field
@@ -16,6 +17,7 @@ from typing import Any, TypeAlias
 import weakref
 
 from .app import App
+from .timing import milliseconds
 
 logger = logging.getLogger(__name__)
 AppFactory: TypeAlias = Callable[["InstanceConfig"], App[Any]]
@@ -108,6 +110,7 @@ class _ManagedInstance:
     future: Future[None] | None = None
     error: BaseException | None = None
     removing: bool = False
+    unregister: bool = False
     worker_ident: int | None = None
     stop_future: Future[None] | None = None
     close_future: Future[None] | None = None
@@ -249,10 +252,9 @@ class InstanceManager:
             raise
         return tuple(self.get(instance_name) for instance_name in created)
 
-    def start(self, name: str, *, interval: int = 0) -> Future[None]:
+    def start(self, name: str, *, interval: int | timedelta = 0) -> Future[None]:
         """Submit an app run. Queued workers remain STARTING until initialized."""
-        if isinstance(interval, bool) or not isinstance(interval, int) or interval < 0:
-            raise ValueError("interval must be a non-negative integer in milliseconds")
+        interval = milliseconds(interval, name="interval")
         with self._lock:
             self._ensure_open()
             item = self._get(name)
@@ -273,8 +275,9 @@ class InstanceManager:
                 item.future.add_done_callback(lambda future, managed=item: self._future_done(managed, future))
                 return item.future
 
-    def start_all(self, *, interval: int = 0) -> dict[str, Future[None]]:
+    def start_all(self, *, interval: int | timedelta = 0) -> dict[str, Future[None]]:
         """Start every app; already-active instances are rejected before submission."""
+        interval = milliseconds(interval, name="interval")
         with self._lock:
             self._ensure_open()
             for item in self._instances.values():
@@ -297,12 +300,20 @@ class InstanceManager:
                 item.app.resume()
 
     def pause_all(self) -> None:
+        """Pause every instance; one removed concurrently is skipped."""
         for item in self.instances:
-            self.pause(item.name)
+            try:
+                self.pause(item.name)
+            except KeyError:
+                continue
 
     def resume_all(self) -> None:
+        """Resume every instance; one removed concurrently is skipped."""
         for item in self.instances:
-            self.resume(item.name)
+            try:
+                self.resume(item.name)
+            except KeyError:
+                continue
 
     def stop(self, name: str, *, wait: bool = True, timeout: float | None = None) -> None:
         """Stop cooperatively; calls from this instance's worker never wait on that worker."""
@@ -347,17 +358,18 @@ class InstanceManager:
             if not wait and item.future is not None and not item.future.done():
                 raise ValueError("removing an active instance requires wait=True")
             item.removing = True
+            # Lets the close thread release the name if this call times out and is not retried.
+            item.unregister = True
         self._dispatch_stop(item)
         close_future = self._dispatch_close(item)
         try:
             self._result(close_future, self._remaining(deadline), item, "closed")
         finally:
             # A finished close has released the device even when it raised, so the name must
-            # be released with it. A close that is still running keeps the entry for a retry.
+            # be released with it. A close that is still running keeps the name reserved and
+            # releases it from the close thread.
             if close_future.done():
-                with self._lock:
-                    if self._instances.get(name) is item:
-                        self._instances.pop(name)
+                self._unregister(item)
 
     def close(self, *, wait: bool = True, timeout: float | None = None) -> None:
         """Stop workers and close owned resources, continuing cleanup after a timeout."""
@@ -475,6 +487,10 @@ class InstanceManager:
                     error = exc
             finally:
                 self._release_device(item.config.device)
+                with item.lock:
+                    unregister = item.unregister
+                if unregister:
+                    self._unregister(item)
             if error is not None:
                 request.set_exception(error)
             else:
@@ -482,6 +498,11 @@ class InstanceManager:
 
         self._start_control_thread(item, "close", invoke, request)
         return request
+
+    def _unregister(self, item: _ManagedInstance) -> None:
+        with self._lock:
+            if self._instances.get(item.config.name) is item:
+                self._instances.pop(item.config.name)
 
     def _start_control_thread(
         self, item: _ManagedInstance, operation: str, invoke: Callable[[], None],

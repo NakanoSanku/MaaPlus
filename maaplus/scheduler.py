@@ -1002,6 +1002,8 @@ class Scheduler:
                 if item[2].task is not task or item[2].interval is None
             ]
             heapify(self._scheduled)
+            # A request coalesced during the failed run would otherwise run it once more.
+            self._pending.discard(task)
             logger.warning("recurring task paused after terminal failure task=%s", task.name)
         self._release_pending_locked(task)
         return True

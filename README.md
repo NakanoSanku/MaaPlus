@@ -741,11 +741,15 @@ app.guard("notice", notice_guard, priority=100)
 
 `HANDLED` skips the current task handler and takes a fresh screenshot on the next tick. Return
 `INVALIDATE` when recovery changes the scene and routing must run again. Return `ABORT` for a fatal
-condition. Guards run in descending priority order and stop after the first non-`IGNORE` result. A
+condition: it fails the current task without retrying it, and does not stop the app or other tasks.
+Guards run in descending priority order and stop after the first non-`IGNORE` result. A
 guard that handles too many consecutive ticks raises `GuardLoopError` by default; configure
 `max_consecutive=None` only when repeated handling is intentional.
 
-Enable `app.watch_idle(interval)` to keep checking guards between tasks.
+Enable `app.watch_idle(interval)` to keep checking guards between tasks. No task is running during
+an idle pass, so `ABORT` and guard errors there do not stop anything: the latest one is kept in
+`app.scheduler.idle_error` until an idle pass succeeds. Call `app.stop()` from the guard when a
+condition should end the run.
 
 ## Architecture
 
