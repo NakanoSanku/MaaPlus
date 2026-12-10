@@ -70,6 +70,7 @@ class Scheduler:
         "_idle_watch_interval",
         "_idle_error",
         "_idle_error_signature",
+        "_forgotten",
     )
 
     def __init__(
@@ -104,6 +105,7 @@ class Scheduler:
         self._idle_watch_interval: int | None = None
         self._idle_error: Exception | None = None
         self._idle_error_signature: tuple[type[Exception], str] | None = None
+        self._forgotten: set[Task] = set()
         for guard in guards or ():
             self.add_guard(guard)
 
@@ -279,13 +281,38 @@ class Scheduler:
             if self._current is not task:
                 self._discard_execution_locked(task)
                 self._attempts.pop(task, None)
-            self._statuses[task] = TaskStatus.CANCELLED
+            if active:
+                self._statuses[task] = TaskStatus.CANCELLED
             self._recurring_intervals.pop(task, None)
             self._condition.notify_all()
 
         if active:
             logger.info("task canceled task=%s", task.name)
         return active
+
+    def forget(self, task: Task) -> bool:
+        """Cancel ``task`` and drop every record this scheduler keeps about it.
+
+        Use this when a task object will not be scheduled again, so the task and its handler can
+        be garbage collected. A handler that is running finishes its current tick first.
+        """
+        with self._condition:
+            active = self.cancel(task)
+            if self._current is task:
+                # The run loop still owns this execution; it purges after the tick.
+                self._forgotten.add(task)
+            else:
+                self._purge_locked(task)
+        return active
+
+    def _purge_locked(self, task: Task) -> None:
+        self._forgotten.discard(task)
+        self._discard_execution_locked(task)
+        for records in (
+            self._statuses, self._failures, self._summaries, self._attempts,
+            self._recurring_intervals,
+        ):
+            records.pop(task, None)
 
     def resume_task(self, task: Task) -> Task:
         """Clear a terminal failure and request a fresh execution.
@@ -502,6 +529,8 @@ class Scheduler:
                     if other is not guard:
                         self._guard_streaks[other] = 0
             if guard.max_consecutive is not None and attempts > guard.max_consecutive:
+                with self._condition:
+                    self._guard_streaks[guard] = 0
                 raise GuardLoopError(guard.name, attempts)
 
             if decision is GuardResult.INVALIDATE:
@@ -595,8 +624,16 @@ class Scheduler:
                     result = self._tick(task, execution)
                 except Exception as exc:
                     with self._condition:
-                        self._handle_failure_locked(task, execution, exc)
+                        if task in self._cancelled:
+                            # Cancellation wins over the failure: no retry, no retained failure.
+                            logger.info("task canceled after failed tick task=%s", task.name)
+                            self._finish_cancelled_locked(task, execution, error=exc)
+                            terminal = False
+                        else:
+                            terminal = self._handle_failure_locked(task, execution, exc)
                         self._condition.notify_all()
+                    if terminal:
+                        self._flush_debug(task)
                     delay = 0
                     continue
 
@@ -606,18 +643,7 @@ class Scheduler:
                         self._cancelled.discard(task)
                         if self._current is task:
                             logger.info("task canceled after tick task=%s", task.name)
-                            self._current = None
-                            self._current_yielded = False
-                            self._discard_execution_locked(task)
-                            self._pending.discard(task)
-                            self._statuses[task] = TaskStatus.CANCELLED
-                            self._record_summary_locked(
-                                task,
-                                execution,
-                                status=TaskStatus.CANCELLED,
-                                result=None,
-                                error=None,
-                            )
+                            self._finish_cancelled_locked(task, execution, error=None)
                             delay = 0
                     elif self._current is task and result is TaskResult.DONE:
                         logger.info("task completed task=%s", task.name)
@@ -898,6 +924,7 @@ class Scheduler:
     def _request_task_with_attempt_locked(self, task: Task, *, attempt: int | None) -> None:
         # An explicit submit after cancellation starts a fresh execution request.
         self._cancelled.discard(task)
+        self._forgotten.discard(task)
         if attempt is None:
             self._attempts[task] = 0
             self._failures.pop(task, None)
@@ -921,13 +948,16 @@ class Scheduler:
         task: Task,
         execution: ExecutionContext,
         error: BaseException,
-    ) -> None:
+    ) -> bool:
+        """Record a failed tick; return whether the failure is terminal."""
         if self._current is task:
             self._current = None
             self._current_yielded = False
         self._discard_execution_locked(task)
         next_attempt = execution.attempt + 1
-        if next_attempt <= task.retries:
+        # A guard verdict describes the global UI, so running the same task again cannot fix it.
+        retryable = not isinstance(error, (GuardAbortError, GuardLoopError))
+        if retryable and next_attempt <= task.retries:
             self._attempts[task] = next_attempt
             self._statuses[task] = TaskStatus.PENDING
             self._add_schedule(
@@ -943,7 +973,7 @@ class Scheduler:
                 task.retries,
                 error,
             )
-            return
+            return False
 
         self._attempts.pop(task, None)
         self._failures[task] = TaskFailure(
@@ -974,6 +1004,41 @@ class Scheduler:
             heapify(self._scheduled)
             logger.warning("recurring task paused after terminal failure task=%s", task.name)
         self._release_pending_locked(task)
+        return True
+
+    def _finish_cancelled_locked(
+        self, task: Task, execution: ExecutionContext, *, error: BaseException | None,
+    ) -> None:
+        self._cancelled.discard(task)
+        if self._current is task:
+            self._current = None
+            self._current_yielded = False
+        self._discard_execution_locked(task)
+        self._pending.discard(task)
+        if task in self._forgotten:
+            self._purge_locked(task)
+            return
+        self._statuses[task] = TaskStatus.CANCELLED
+        self._record_summary_locked(
+            task, execution, status=TaskStatus.CANCELLED, result=None, error=error,
+        )
+
+    def _flush_debug(self, task: Task) -> None:
+        """Write buffered recognition snapshots as evidence for a terminal failure."""
+        debug = getattr(self.runtime, "debug", None)
+        flush = getattr(debug, "flush", None)
+        if not callable(flush):
+            return
+        try:
+            paths = flush()
+        except Exception:
+            logger.warning("debug flush failed task=%s", task.name, exc_info=True)
+            return
+        if paths:
+            logger.error(
+                "failure snapshots task=%s count=%d dir=%s",
+                task.name, len(paths), paths[-1].parent,
+            )
 
     def _record_summary_locked(
         self,

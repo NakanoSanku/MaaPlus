@@ -183,6 +183,12 @@ path = tick.draw((100, 200, 80, 40), label="battle probe")
 The PNG also stores the full coordinates and label as `maaplus` metadata. Draw failures are logged
 and do not stop a recognition tick; explicit `tick.draw()` validation errors are raised.
 
+Rendering every recognition is slow. `Debug(save="hits")` writes hits only, and
+`Debug(save="on_failure")` writes nothing while tasks succeed. The recognitions that were not
+written stay in memory (newest `buffer=50`) and are written automatically when a task fails
+terminally; call `debug.flush()` to write them at any other time. The buffer keeps the tick
+screenshots alive, so lower `buffer` when memory is tight.
+
 ## Task and TaskHandler
 
 A `Task` is only a schedulable identity:

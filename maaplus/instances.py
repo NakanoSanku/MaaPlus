@@ -6,6 +6,7 @@ import logging
 import re
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as _FutureTimeoutError
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
@@ -18,6 +19,8 @@ from .app import App
 
 logger = logging.getLogger(__name__)
 AppFactory: TypeAlias = Callable[["InstanceConfig"], App[Any]]
+# Before Python 3.11 the futures timeout is not the builtin TimeoutError.
+_TIMEOUTS = (TimeoutError, _FutureTimeoutError)
 _DEVICE_LOCK = RLock()
 _DEVICE_LEASES: dict[str, weakref.ReferenceType[Any]] = {}
 
@@ -307,7 +310,7 @@ class InstanceManager:
         item = self._get(name)
         request = self._dispatch_stop(item)
         if wait and not self._is_worker(item):
-            request.result(timeout=self._remaining(deadline))
+            self._result(request, self._remaining(deadline), item, "stopped")
             self._join((item,), self._remaining(deadline))
 
     def stop_all(self, *, wait: bool = True, timeout: float | None = None) -> None:
@@ -328,7 +331,7 @@ class InstanceManager:
                 raise RuntimeError("an instance worker cannot wait for its own Future")
         if future is not None:
             try:
-                future.result(timeout=timeout)
+                self._result(future, timeout, item, "finished")
             except CancelledError:
                 pass
         elif error is not None:
@@ -346,10 +349,15 @@ class InstanceManager:
             item.removing = True
         self._dispatch_stop(item)
         close_future = self._dispatch_close(item)
-        close_future.result(timeout=self._remaining(deadline))
-        with self._lock:
-            if self._instances.get(name) is item:
-                self._instances.pop(name)
+        try:
+            self._result(close_future, self._remaining(deadline), item, "closed")
+        finally:
+            # A finished close has released the device even when it raised, so the name must
+            # be released with it. A close that is still running keeps the entry for a retry.
+            if close_future.done():
+                with self._lock:
+                    if self._instances.get(name) is item:
+                        self._instances.pop(name)
 
     def close(self, *, wait: bool = True, timeout: float | None = None) -> None:
         """Stop workers and close owned resources, continuing cleanup after a timeout."""
@@ -516,8 +524,20 @@ class InstanceManager:
                 future.exception(timeout=remaining)
             except CancelledError:
                 pass
-            except TimeoutError as exc:
+            except _TIMEOUTS as exc:
                 raise TimeoutError(f"instance {item.config.name!r} has not stopped") from exc
+
+    @staticmethod
+    def _result(
+        future: Future[None], timeout: float | None, item: _ManagedInstance, goal: str,
+    ) -> None:
+        """Wait for ``future`` and report an expired wait as the builtin TimeoutError."""
+        try:
+            future.result(timeout=timeout)
+        except _TIMEOUTS as exc:
+            if future.done():
+                raise
+            raise TimeoutError(f"instance {item.config.name!r} has not {goal}") from exc
 
     @staticmethod
     def _remaining(deadline: float | None) -> float | None:
@@ -537,7 +557,7 @@ class InstanceManager:
                 continue
             try:
                 request.result(timeout=self._remaining(deadline))
-            except TimeoutError as exc:
+            except _TIMEOUTS as exc:
                 if request.done():
                     errors[item.config.name] = exc
                 else:
@@ -549,7 +569,7 @@ class InstanceManager:
             if join_workers:
                 try:
                     self._join((item,), self._remaining(deadline))
-                except TimeoutError as exc:
+                except _TIMEOUTS as exc:
                     timeouts[item.config.name] = exc
         if errors:
             for name, error in timeouts.items():

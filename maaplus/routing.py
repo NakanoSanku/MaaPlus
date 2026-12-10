@@ -138,16 +138,16 @@ class RoutedTaskHandler(Generic[ContextT]):
         if state is NavigationState.WAITING:
             if context is not None:
                 context.route_steps += 1
-                if context.route_started_monotonic is None:
-                    context.route_started_monotonic = monotonic()
+                elapsed_ms = context.elapsed_ms(monotonic())
+                if context.route_started_ms is None:
+                    context.route_started_ms = elapsed_ms
                 if context.route_steps > self.max_steps:
                     raise NavigationError(
                         f"context {self.target!r} exceeded {self.max_steps} navigation steps"
                     )
                 if (
                     self.timeout is not None
-                    and context.route_started_monotonic is not None
-                    and (monotonic() - context.route_started_monotonic) * 1000 > self.timeout
+                    and elapsed_ms - context.route_started_ms > self.timeout
                 ):
                     raise NavigationError(
                         f"context {self.target!r} exceeded navigation timeout {self.timeout} ms"
@@ -159,7 +159,7 @@ class RoutedTaskHandler(Generic[ContextT]):
         if context is not None:
             context.route_ready = True
             context.route_steps = 0
-            context.route_started_monotonic = None
+            context.route_started_ms = None
         return self.handler(tick)
 
 

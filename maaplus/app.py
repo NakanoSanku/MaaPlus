@@ -278,11 +278,11 @@ class App(Generic[ContextT]):
         return MappingProxyType(self._tasks)
 
     def remove_task(self, name: str) -> bool:
-        """Cancel a registration's work and release its name for reuse."""
+        """Cancel a registration's work, drop its records, and release its name for reuse."""
         handle = self._tasks.pop(name, None)
         if handle is None:
             return False
-        handle.cancel()
+        self.scheduler.forget(handle.task)
         return True
 
     @property

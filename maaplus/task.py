@@ -48,7 +48,8 @@ class ExecutionContext:
     # while still handling private screens between activations.
     route_ready: bool = False
     route_steps: int = 0
-    route_started_monotonic: float | None = None
+    # Measured on ``elapsed_ms``, so pauses and preemption do not count against navigation.
+    route_started_ms: float | None = None
     excluded_seconds: float = field(default=0.0, init=False, repr=False)
     _next_tick_delay_ms: int | None = field(default=None, init=False, repr=False)
     _excluded_since: float | None = field(default=None, init=False, repr=False)
@@ -73,7 +74,7 @@ class ExecutionContext:
         """Require context restoration before this execution runs again."""
         self.route_ready = False
         self.route_steps = 0
-        self.route_started_monotonic = None
+        self.route_started_ms = None
 
 
 @dataclass(frozen=True, slots=True)
