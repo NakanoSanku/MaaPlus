@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum, auto
@@ -53,20 +52,6 @@ class ExecutionContext:
     excluded_seconds: float = field(default=0.0, init=False, repr=False)
     _next_tick_delay_ms: int | None = field(default=None, init=False, repr=False)
     _excluded_since: float | None = field(default=None, init=False, repr=False)
-    _cleanups: list[Callable[[], None]] = field(
-        default_factory=list, init=False, repr=False, compare=False,
-    )
-
-    def _release(self) -> None:
-        """Release execution-owned resources at a terminal boundary."""
-        cleanups, self._cleanups = self._cleanups, []
-        for cleanup in cleanups:
-            try:
-                cleanup()
-            except Exception:
-                logging.getLogger(__name__).warning(
-                    "execution cleanup failed task=%s", self.task_name, exc_info=True,
-                )
 
     def suspend_timeout(self, now: float) -> None:
         """Exclude time until this execution owns the UI again."""
@@ -112,7 +97,6 @@ class ExecutionSummary:
     started_at: datetime
     finished_at: datetime
     error: BaseException | None = None
-    report_path: Any | None = None
 
 
 class TaskTimeoutError(TimeoutError):

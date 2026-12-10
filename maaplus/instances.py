@@ -85,10 +85,6 @@ class InstanceConfig:
     def debug_dir(self) -> Path:
         return self.directory / "debug"
 
-    @property
-    def trace_dir(self) -> Path:
-        return self.directory / "trace"
-
 
 @dataclass(frozen=True, slots=True)
 class InstanceSnapshot:
@@ -582,12 +578,10 @@ class InstanceManager:
             for label, obj in objects.items():
                 if obj is not None and any(obj is other for other in existing.values()):
                     raise ValueError(f"{label} is shared with instance {item.config.name!r}")
-            for label in ("debug", "trace"):
-                attribute = "output_dir" if label == "debug" else "path"
-                left = getattr(objects[label], attribute, None)
-                right = getattr(existing[label], attribute, None)
-                if left is not None and right is not None and Path(left).resolve() == Path(right).resolve():
-                    raise ValueError(f"{label} output is shared with instance {item.config.name!r}")
+            left = getattr(objects["debug"], "output_dir", None)
+            right = getattr(existing["debug"], "output_dir", None)
+            if left is not None and right is not None and Path(left).resolve() == Path(right).resolve():
+                raise ValueError(f"debug output is shared with instance {item.config.name!r}")
 
     @staticmethod
     def _owned_objects(app: App[Any]) -> dict[str, Any]:
@@ -597,7 +591,6 @@ class InstanceManager:
             "Navigator": app.navigator, "Tasker": getattr(runtime, "tasker", None),
             "Controller": getattr(runtime, "controller", None),
             "Resource": getattr(runtime, "resource", None), "debug": getattr(runtime, "debug", None),
-            "trace": app.scheduler.trace, "runtime trace": getattr(runtime, "trace", None),
         }
 
     def _ensure_available(self, config: InstanceConfig) -> None:

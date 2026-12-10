@@ -107,7 +107,6 @@ class App(Generic[ContextT]):
         bind: bool = True,
         interaction: InteractionConfig | None = None,
         debug: Debug | None = None,
-        trace: Any | None = None,
         guards: Iterable[Guard] | None = None,
     ) -> App[ContextT]:
         """Build an app from MaaFramework objects prepared by the application.
@@ -123,7 +122,6 @@ class App(Generic[ContextT]):
                 bind=bind,
                 interaction=interaction,
                 debug=debug,
-                trace=trace,
             ),
             navigator=navigator,
             guards=guards,
@@ -135,15 +133,10 @@ class App(Generic[ContextT]):
         runtime: Any,
         *,
         navigator: Navigator[ContextT] | None = None,
-        trace: Any | None = None,
         guards: Iterable[Guard] | None = None,
     ) -> App[ContextT]:
         """Create an application around an already configured runtime."""
-        attach_trace = getattr(trace, "attach", None)
-        tasker = getattr(runtime, "tasker", None)
-        if callable(attach_trace) and tasker is not None:
-            attach_trace(tasker)
-        return cls(Scheduler(runtime, trace=trace), navigator=navigator, guards=guards)
+        return cls(Scheduler(runtime), navigator=navigator, guards=guards)
 
     @overload
     def guard(
@@ -348,7 +341,7 @@ class App(Generic[ContextT]):
         return self._closed
 
     def close(self) -> None:
-        """Stop execution and close owned runtime and trace resources."""
+        """Stop execution and close the owned runtime."""
         if self._closed:
             return
         errors: list[BaseException] = []
@@ -358,16 +351,8 @@ class App(Generic[ContextT]):
             except BaseException as exc:
                 errors.append(exc)
 
-        resources = [self.scheduler.trace, getattr(self.scheduler.runtime, "trace", None)]
-        resources.append(self.scheduler.runtime)
-        seen: set[int] = set()
-        for resource in resources:
-            if resource is None or id(resource) in seen:
-                continue
-            seen.add(id(resource))
-            close = getattr(resource, "close", None)
-            if not callable(close):
-                continue
+        close = getattr(self.scheduler.runtime, "close", None)
+        if callable(close):
             try:
                 close()
             except BaseException as exc:

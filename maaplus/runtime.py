@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import time
-import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -129,7 +128,7 @@ class Runtime:
     """Synchronous MaaFramework facade with configurable interaction behavior."""
 
     __slots__ = (
-        "tasker", "controller", "resource", "interaction", "debug", "trace", "_last_input_end",
+        "tasker", "controller", "resource", "interaction", "debug", "_last_input_end",
         "_closed",
     )
 
@@ -141,14 +140,12 @@ class Runtime:
         resource: Any | None = None,
         interaction: InteractionConfig | None = None,
         debug: Debug | None = None,
-        trace: Any | None = None,
     ) -> None:
         self.tasker = tasker
         self.controller = controller
         self.resource = resource
         self.interaction = interaction or InteractionConfig()
         self.debug = debug
-        self.trace = trace
         self._last_input_end: float | None = None
         self._closed = False
 
@@ -223,28 +220,7 @@ class Runtime:
                 image, locator, result,
                 label,
             )
-        self._trace(
-            "recognition",
-            type=type_name,
-            name=name,
-            locator=locator,
-            hit=result.hit,
-            box=result.box,
-            debug_path=result.debug_path,
-            image_sha256=(
-                hashlib.sha256(image.tobytes()).hexdigest() if self.trace is not None else None
-            ),
-            elapsed_ms=round(elapsed_ms, 3),
-        )
         return result
-
-    def _trace(self, event: str, **fields: Any) -> None:
-        if self.trace is None:
-            return
-        try:
-            self.trace.write(event, **fields)
-        except Exception:
-            logger.warning("trace write failed event=%s", event, exc_info=True)
 
     def draw(
         self, image: numpy.ndarray, *boxes: Rect, label: str = "debug",
@@ -328,14 +304,6 @@ class Runtime:
 
         self._last_input_end = time.monotonic()
         self._sleep(post_delay_ms)
-        self._trace(
-            "controller.action",
-            action="click",
-            point=point,
-            duration_ms=duration_ms,
-            pre_delay_ms=pre_delay_ms,
-            post_delay_ms=post_delay_ms,
-        )
         return True
 
     def swipe(
@@ -397,14 +365,6 @@ class Runtime:
 
         self._last_input_end = time.monotonic()
         self._sleep(post_delay_ms)
-        self._trace(
-            "controller.action",
-            action="swipe",
-            points=resolved_path,
-            duration_ms=duration_ms,
-            pre_delay_ms=pre_delay_ms,
-            post_delay_ms=post_delay_ms,
-        )
         return True
 
     def _wait_action_interval(self) -> None:

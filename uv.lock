@@ -47,9 +47,6 @@ dependencies = [
 debug = [
     { name = "pillow" },
 ]
-dev = [
-    { name = "pillow" },
-]
 
 [package.dev-dependencies]
 dev = [
@@ -60,9 +57,8 @@ dev = [
 requires-dist = [
     { name = "maafw", specifier = ">=5.13.0" },
     { name = "pillow", marker = "extra == 'debug'", specifier = ">=12.3.0" },
-    { name = "pillow", marker = "extra == 'dev'", specifier = ">=12.3.0" },
 ]
-provides-extras = ["debug", "dev"]
+provides-extras = ["debug"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pillow", specifier = ">=12.3.0" }]

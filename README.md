@@ -34,36 +34,15 @@ uv add maaplus
 pip install maaplus
 ```
 
-Optional extras provide bounding-box images (`debug`) and the offline inspection workflow and
-project scaffold (`dev`):
+The optional `debug` extra provides bounding-box images:
 
 ```bash
 uv add "maaplus[debug]"
-uv add "maaplus[dev]"
-# pip install "maaplus[debug]" or "maaplus[dev]" also works.
+# pip install "maaplus[debug]" also works.
 ```
 
 **Working on MaaPlus itself:** clone this repository and run `uv sync --dev` to install its
 development environment. The package ships a `py.typed` marker for type checkers.
-
-For a runnable offline first project:
-
-```bash
-maaplus init my-game
-cd my-game
-uv sync
-uv run python main.py
-maaplus doctor
-```
-
-Put a screenshot in `fixtures/` before running the generated offline example. Live device setup is
-kept in `bootstrap.py` and is not required for the first recognition result.
-
-After a run, summarize an evidence session with:
-
-```bash
-maaplus trace .maaplus/runs/<run-id>
-```
 
 To build a wheel and source archive:
 
@@ -111,33 +90,6 @@ def login_handler(tick: Tick):
     return DONE
 ```
 
-### Linear test scripts
-
-For a finite test case, an optional script reads from top to bottom:
-
-```python
-from maaplus import Script, YIELD, script
-
-
-@script
-def enter_lobby(s: Script):
-    start = yield from s.wait(LoginUI.START, timeout=10_000)
-    start.click()
-    yield  # next statement observes a fresh screenshot
-    yield from s.click(LobbyUI.SHOP)  # waits, clicks, and advances one tick
-    price = yield from s.wait(ShopUI.PRICE)
-    assert price.text == "100", price.text
-    yield YIELD  # explicit safe point for priority preemption
-
-
-# Register after creating the app below:
-# app.task("shop-test", enter_lobby, context=Scene.LOBBY).submit()
-```
-
-Scripts run under a Scheduler and keep the same Tick, guard, routing, and priority rules. After an
-action, `yield` before matching again. Use state-machine handlers for long-running loop tasks that
-need fine-grained safe points.
-
 ### Connect and run
 
 Create and connect the controller with MaaFramework's native API: `AdbController` for Android or
@@ -161,14 +113,14 @@ with App.from_maa(
 
 That is enough for a basic MaaPlus application.
 
-The optional `UI` base gives locators names such as `LoginUI.START` in debug captions, logs, and
-traces. Plain classes still work.
+The optional `UI` base gives locators names such as `LoginUI.START` in debug captions and logs.
+Plain classes still work.
 
 ## Multiple device instances
 
 Use `InstanceManager` when the same application should run independently on more than one device.
 The factory receives the device identifier and must create fresh MaaFramework objects, navigators,
-guards, traces, and debug writers for each instance:
+guards, and debug writers for each instance:
 
 ```python
 from maaplus import InstanceManager

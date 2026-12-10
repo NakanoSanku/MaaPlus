@@ -17,7 +17,6 @@ from .locator import Locator, UI, locator_name
 from .routing import GraphNavigator, NavigationError, NavigationState, Navigator, RoutedTaskHandler, routed
 from .runtime import MatchResult, Runtime
 from .scheduler import Scheduler
-from .scripts import Script, ScriptTimeoutError, script
 from .task import (
     ExecutionContext,
     ExecutionSummary,
@@ -74,9 +73,6 @@ __all__ = [
     "RoutedTaskHandler",
     "Runtime",
     "Scheduler",
-    "Script",
-    "ScriptTimeoutError",
-    "script",
     "SwipeConfig",
     "Task",
     "TaskFailure",

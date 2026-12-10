@@ -42,8 +42,7 @@ class Debug:
     ``save`` chooses which recognitions are rendered while running: ``"all"`` (default),
     ``"hits"``, or ``"on_failure"`` (none). Rendering a PNG costs far more than a template
     match, so the lighter policies keep ticks fast. Recognitions that are not rendered are
-    kept in memory, newest ``buffer`` entries, and written by ``flush()``;
-    ``TraceSession.failure_report()`` flushes them into the failure bundle. The buffer holds
+    kept in memory, newest ``buffer`` entries, and written by ``flush()``. The buffer holds
     references to the tick screenshots, which MaaPlus never mutates.
     """
 

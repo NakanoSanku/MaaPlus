@@ -10,7 +10,6 @@ dependencies = [
 
 [project.optional-dependencies]
 debug = ["pillow>=12.3.0"]
-dev = ["pillow>=12.3.0"]
 
 [build-system]
 requires = ["hatchling"]
@@ -24,9 +23,6 @@ artifacts = ["maaplus/py.typed"]
 Homepage = "https://github.com/NakanoSanku/MaaPlus"
 Repository = "https://github.com/NakanoSanku/MaaPlus"
 Issues = "https://github.com/NakanoSanku/MaaPlus/issues"
-
-[project.scripts]
-maaplus = "maaplus.cli:main"
 
 [dependency-groups]
 dev = [

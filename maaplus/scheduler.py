@@ -70,18 +70,15 @@ class Scheduler:
         "_idle_watch_interval",
         "_idle_error",
         "_idle_error_signature",
-        "trace",
     )
 
     def __init__(
         self,
         runtime: Runtime,
         *,
-        trace: Any | None = None,
         guards: Iterable[Guard] | None = None,
     ) -> None:
         self.runtime = runtime
-        self.trace = trace if trace is not None else getattr(runtime, "trace", None)
         self._condition = Condition()
         self._current: Task | None = None
         self._current_yielded = False
@@ -120,7 +117,6 @@ class Scheduler:
         bind: bool = True,
         interaction: InteractionConfig | None = None,
         debug: Debug | None = None,
-        trace: Any | None = None,
         guards: Iterable[Guard] | None = None,
     ) -> Scheduler:
         if bind and not tasker.bind(resource, controller):
@@ -129,9 +125,6 @@ class Scheduler:
         # attribute check conditional so compatible light-weight bindings can omit it.
         if getattr(tasker, "inited", True) is False:
             raise RuntimeError("MaaFramework tasker is not initialized")
-        attach_trace = getattr(trace, "attach", None)
-        if callable(attach_trace):
-            attach_trace(tasker)
         return cls(
             Runtime(
                 tasker=tasker,
@@ -139,9 +132,7 @@ class Scheduler:
                 resource=resource,
                 interaction=interaction,
                 debug=debug,
-                trace=trace,
             ),
-            trace=trace,
             guards=guards,
         )
 
@@ -240,7 +231,6 @@ class Scheduler:
         into at most one pending execution that is released after the active execution completes.
         """
         logger.info("task requested task=%s priority=%d trigger=submit", task.name, task.priority)
-        self._trace("task.requested", task=task.name, priority=task.priority, trigger="submit")
         with self._condition:
             self._statuses[task] = TaskStatus.PENDING
             self._request_task_locked(task)
@@ -341,7 +331,6 @@ class Scheduler:
             task.priority,
             delay,
         )
-        self._trace("task.scheduled", task=task.name, priority=task.priority, trigger="after", delay_ms=delay)
         with self._condition:
             self._statuses[task] = TaskStatus.PENDING
         self._add_schedule(task, monotonic() + delay / 1000, trigger="after")
@@ -361,7 +350,6 @@ class Scheduler:
             task.priority,
             when.isoformat(),
         )
-        self._trace("task.scheduled", task=task.name, priority=task.priority, trigger="at", when=when)
         with self._condition:
             self._statuses[task] = TaskStatus.PENDING
         self._add_schedule(task, monotonic() + delay, trigger="at")
@@ -391,7 +379,6 @@ class Scheduler:
             task.priority,
             interval,
         )
-        self._trace("task.scheduled", task=task.name, priority=task.priority, trigger="every", interval_ms=interval)
         with self._condition:
             self._recurring_intervals[task] = interval
             self._statuses[task] = TaskStatus.PENDING
@@ -406,16 +393,10 @@ class Scheduler:
 
     def tick(self, task: Task) -> TaskResult:
         """Capture one fresh screenshot and invoke one task handler."""
-        execution = ExecutionContext(task_name=task.name)
-        try:
-            return self._tick(task, execution)
-        finally:
-            execution._release()
+        return self._tick(task, ExecutionContext(task_name=task.name))
 
     def _discard_execution_locked(self, task: Task) -> None:
-        execution = self._executions.pop(task, None)
-        if execution is not None:
-            execution._release()
+        self._executions.pop(task, None)
 
     def _tick(self, task: Task, execution: ExecutionContext) -> TaskResult:
         """Invoke one task handler with its current execution context."""
@@ -437,13 +418,6 @@ class Scheduler:
                     task.name,
                     guard_elapsed_ms,
                     tick_elapsed_ms,
-                )
-                self._trace(
-                    "task.guard",
-                    task=task.name,
-                    attempt=execution.attempt,
-                    guard_ms=round(guard_elapsed_ms, 3),
-                    tick_ms=round(tick_elapsed_ms, 3),
                 )
                 # The guard may have changed the screen. Do not run a handler
                 # against the stale image; the next tick gets a fresh one.
@@ -476,14 +450,6 @@ class Scheduler:
             result.name,
             handler_elapsed_ms,
             tick_elapsed_ms,
-        )
-        self._trace(
-            "task.tick",
-            task=task.name,
-            attempt=execution.attempt,
-            result=result,
-            handler_ms=round(handler_elapsed_ms, 3),
-            tick_ms=round(tick_elapsed_ms, 3),
         )
         return result
 
@@ -524,13 +490,6 @@ class Scheduler:
                     f"got {type(raw_decision).__name__}"
                 )
 
-            self._trace(
-                "guard.checked",
-                task=task.name,
-                guard=guard.name,
-                priority=guard.priority,
-                decision=decision,
-            )
             if decision is GuardResult.IGNORE:
                 continue
             if decision is GuardResult.ABORT:
@@ -550,27 +509,12 @@ class Scheduler:
             if guard.cooldown:
                 with self._condition:
                     self._guard_cooldowns[guard] = monotonic() + guard.cooldown / 1000
-            self._trace(
-                "guard.handled",
-                task=task.name,
-                guard=guard.name,
-                decision=decision,
-                consecutive=attempts,
-            )
             return True
 
         with self._condition:
             for guard in checked:
                 self._guard_streaks[guard] = 0
         return False
-
-    def _trace(self, event: str, **fields: Any) -> None:
-        if self.trace is None:
-            return
-        try:
-            self.trace.write(event, **fields)
-        except Exception:
-            logger.warning("trace write failed event=%s", event, exc_info=True)
 
     @staticmethod
     def _check_timeout(task: Task, execution: ExecutionContext) -> None:
@@ -859,7 +803,6 @@ class Scheduler:
                 logger.debug("idle guard watch still failing: %s: %s", type(exc).__name__, exc)
             else:
                 logger.exception("idle guard watch failed")
-            self._trace("guard.idle_failed", error=exc)
         else:
             with self._condition:
                 self._idle_error = None
@@ -1000,14 +943,6 @@ class Scheduler:
                 task.retries,
                 error,
             )
-            self._trace(
-                "task.failed",
-                task=task.name,
-                attempt=next_attempt,
-                retries=task.retries,
-                retry_scheduled=True,
-                error=error,
-            )
             return
 
         self._attempts.pop(task, None)
@@ -1017,17 +952,6 @@ class Scheduler:
             attempts=next_attempt,
             occurred_at=datetime.now(timezone.utc),
         )
-        report_path = None
-        failure_report = getattr(self.trace, "failure_report", None)
-        if callable(failure_report):
-            try:
-                report_path = failure_report(
-                    task.name,
-                    error,
-                    attempts=next_attempt,
-                )
-            except Exception:
-                logger.warning("failure report failed task=%s", task.name, exc_info=True)
         self._statuses[task] = TaskStatus.FAILED
         self._record_summary_locked(
             task,
@@ -1035,25 +959,12 @@ class Scheduler:
             status=TaskStatus.FAILED,
             result=None,
             error=error,
-            report_path=report_path,
         )
         logger.error(
             "task failed permanently task=%s attempts=%d error=%s",
             task.name,
             next_attempt,
             error,
-        )
-        if report_path is not None:
-            logger.error("failure report task=%s path=%s", task.name, report_path)
-        self._trace(
-            "task.failed",
-            task=task.name,
-            attempt=next_attempt,
-            retries=task.retries,
-            retry_scheduled=False,
-            error=error,
-            traceback=self._format_exception(error),
-            report_path=report_path,
         )
         if task in self._recurring_intervals and not task.continue_recurring:
             self._scheduled = [
@@ -1072,7 +983,6 @@ class Scheduler:
         status: TaskStatus,
         result: TaskResult | None,
         error: BaseException | None,
-        report_path: Any | None = None,
     ) -> None:
         self._summaries[task] = ExecutionSummary(
             task_name=task.name,
@@ -1082,14 +992,7 @@ class Scheduler:
             started_at=execution.started_at,
             finished_at=datetime.now(timezone.utc),
             error=error,
-            report_path=report_path,
         )
-
-    @staticmethod
-    def _format_exception(error: BaseException) -> str:
-        import traceback
-
-        return "".join(traceback.format_exception(type(error), error, error.__traceback__))
 
     def _release_pending_locked(self, task: Task) -> None:
         if task not in self._pending:
