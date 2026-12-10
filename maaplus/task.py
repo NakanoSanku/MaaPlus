@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum, auto
 from time import monotonic
 from typing import Any, TypeAlias
 
 from .tick import Tick
+from .timing import Timing, resolve as resolve_timing
 
 
 class TaskResult(Enum):
@@ -22,6 +23,30 @@ class TaskResult(Enum):
     YIELD = auto()
     DONE = auto()
 
+    def after(self, delay: Timing | timedelta) -> TaskStep:
+        """Return this result with an explicit delay before the task's next tick.
+
+        The delay replaces the scheduler's ``run(interval=...)`` for that one tick, so it may be
+        shorter (rapid tapping) or longer (waiting for an animation). ``DONE`` has no next tick.
+        """
+        if self is TaskResult.DONE:
+            raise ValueError("DONE.after() is invalid: a finished task has no next tick")
+        return TaskStep(self, resolve_timing(delay, name="delay"))
+
+
+@dataclass(frozen=True, slots=True)
+class TaskStep:
+    """A ``CONTINUE`` or ``YIELD`` result carrying the delay before the next tick."""
+
+    result: TaskResult
+    delay_ms: int
+
+    def __post_init__(self) -> None:
+        if self.result not in (TaskResult.CONTINUE, TaskResult.YIELD):
+            raise ValueError("TaskStep result must be CONTINUE or YIELD")
+        if isinstance(self.delay_ms, bool) or not isinstance(self.delay_ms, int) or self.delay_ms < 0:
+            raise ValueError("TaskStep delay_ms must be a non-negative integer")
+
 
 class TaskStatus(Enum):
     """Observable lifecycle state of a scheduled task."""
@@ -32,6 +57,26 @@ class TaskStatus(Enum):
     DONE = auto()
     FAILED = auto()
     CANCELLED = auto()
+
+
+@dataclass(slots=True)
+class _Stability:
+    """Consecutive-frame observation of one locator."""
+
+    locator: Any  # Strong reference keeps the id() key from being reused.
+    box: tuple[int, ...]
+    hits: int
+    first_seen_ms: float
+    tick_seq: int
+
+
+@dataclass(slots=True)
+class _Cooldown:
+    """Backoff position for one action key."""
+
+    key: Any  # Strong reference keeps an id()-based key from being reused.
+    next_allowed_ms: float
+    step: int
 
 
 @dataclass(slots=True)
@@ -51,8 +96,11 @@ class ExecutionContext:
     # Measured on ``elapsed_ms``, so pauses and preemption do not count against navigation.
     route_started_ms: float | None = None
     excluded_seconds: float = field(default=0.0, init=False, repr=False)
-    _next_tick_delay_ms: int | None = field(default=None, init=False, repr=False)
     _excluded_since: float | None = field(default=None, init=False, repr=False)
+    # Bumped once per Tick so repeated calls inside one tick observe the same frame once.
+    _tick_seq: int = field(default=0, init=False, repr=False)
+    _stability: dict[int, _Stability] = field(default_factory=dict, init=False, repr=False)
+    _cooldowns: dict[object, _Cooldown] = field(default_factory=dict, init=False, repr=False)
 
     def suspend_timeout(self, now: float) -> None:
         """Exclude time until this execution owns the UI again."""
@@ -75,6 +123,10 @@ class ExecutionContext:
         self.route_ready = False
         self.route_steps = 0
         self.route_started_ms = None
+        # The screen may have changed while another owner had the UI, so earlier
+        # observations and action pacing no longer describe it.
+        self._stability.clear()
+        self._cooldowns.clear()
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +170,7 @@ class TaskFailedError(RuntimeError):
             self.__cause__ = self.failures[0].error
 
 
-TaskHandler: TypeAlias = Callable[[Tick], TaskResult]
+TaskHandler: TypeAlias = Callable[[Tick], "TaskResult | TaskStep"]
 
 
 @dataclass(frozen=True, slots=True, eq=False)

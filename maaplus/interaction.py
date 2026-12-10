@@ -10,21 +10,20 @@ from .timing import Timing
 
 @dataclass(frozen=True, slots=True)
 class ClickConfig:
-    """Default behavior for click actions."""
+    """Default physical behavior for click actions.
+
+    Waiting for the UI to react belongs to the task handler: return ``CONTINUE.after(...)``.
+    """
 
     resolver: PointResolver = center
     duration: Timing = 50
-    pre_delay: Timing = 0
-    post_delay: Timing = 0
 
 
 @dataclass(frozen=True, slots=True)
 class SwipeConfig:
-    """Default behavior for swipe actions."""
+    """Default physical behavior for swipe actions."""
 
     duration: Timing = 300
-    pre_delay: Timing = 0
-    post_delay: Timing = 0
     interpolation: PathInterpolator = direct
 
 

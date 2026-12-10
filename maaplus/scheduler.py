@@ -21,6 +21,7 @@ from .task import (
     TaskFailure,
     TaskResult,
     TaskStatus,
+    TaskStep,
     TaskTimeoutError,
 )
 from .tick import Tick
@@ -419,13 +420,17 @@ class Scheduler:
         return task
 
     def tick(self, task: Task) -> TaskResult:
-        """Capture one fresh screenshot and invoke one task handler."""
-        return self._tick(task, ExecutionContext(task_name=task.name))
+        """Capture one fresh screenshot and invoke one task handler.
+
+        A ``TaskStep`` returned by the handler is reduced to its result; no delay is applied.
+        """
+        result = self._tick(task, ExecutionContext(task_name=task.name))
+        return result.result if isinstance(result, TaskStep) else result
 
     def _discard_execution_locked(self, task: Task) -> None:
         self._executions.pop(task, None)
 
-    def _tick(self, task: Task, execution: ExecutionContext) -> TaskResult:
+    def _tick(self, task: Task, execution: ExecutionContext) -> TaskResult | TaskStep:
         """Invoke one task handler with its current execution context."""
         tick_started = monotonic()
         self._check_timeout(task, execution)
@@ -461,20 +466,22 @@ class Scheduler:
         handler_elapsed_ms = (monotonic() - handler_started) * 1000
         tick_elapsed_ms = (monotonic() - tick_started) * 1000
 
-        if not isinstance(result, TaskResult):
+        if not isinstance(result, (TaskResult, TaskStep)):
             logger.error(
                 "invalid task result task=%s result_type=%s",
                 task.name,
                 type(result).__name__,
             )
             raise TypeError(
-                f"Task {task.name!r} handler must return TaskResult, got {type(result).__name__}"
+                f"Task {task.name!r} handler must return TaskResult or TaskStep, "
+                f"got {type(result).__name__}"
             )
 
         logger.debug(
-            "handler result task=%s result=%s handler_ms=%.1f tick_ms=%.1f",
+            "handler result task=%s result=%s next_delay_ms=%s handler_ms=%.1f tick_ms=%.1f",
             task.name,
-            result.name,
+            (result.result if isinstance(result, TaskStep) else result).name,
+            result.delay_ms if isinstance(result, TaskStep) else "default",
             handler_elapsed_ms,
             tick_elapsed_ms,
         )
@@ -563,7 +570,8 @@ class Scheduler:
         """Run scheduled work until no work remains or ``stop()`` is called.
 
         ``interval`` is the default delay in milliseconds between consecutive invocations of the
-        same task. A handler may shorten it once with ``Tick.expedite_next_tick``. A newly selected
+        same task. A handler replaces it for one tick by returning ``CONTINUE.after(...)`` or
+        ``YIELD.after(...)``, which may be shorter or longer than ``interval``. A newly selected
         or preempting task runs immediately. A higher-priority ready task may preempt the current
         task only after that handler explicitly returns ``TaskResult.YIELD``.
 
@@ -617,11 +625,13 @@ class Scheduler:
                         execution.suspend_timeout(monotonic())
                     else:
                         execution.resume_timeout(monotonic())
-                    execution._next_tick_delay_ms = None
                     self._statuses[task] = TaskStatus.RUNNING
 
+                step_delay: int | None = None
                 try:
                     result = self._tick(task, execution)
+                    if isinstance(result, TaskStep):
+                        step_delay, result = result.delay_ms, result.result
                 except Exception as exc:
                     with self._condition:
                         if task in self._cancelled:
@@ -670,8 +680,7 @@ class Scheduler:
                         self._current_yielded = result is TaskResult.YIELD
                         if self._current_yielded:
                             logger.debug("task yielded task=%s", task.name)
-                        requested_delay = execution._next_tick_delay_ms
-                        delay = interval if requested_delay is None else min(interval, requested_delay)
+                        delay = interval if step_delay is None else step_delay
                     self._condition.notify_all()
         finally:
             with self._condition:

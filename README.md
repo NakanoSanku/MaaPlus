@@ -203,7 +203,7 @@ Task
 Its handler follows one standard signature everywhere in MaaPlus:
 
 ```python
-handler(tick: Tick) -> TaskResult
+handler(tick: Tick) -> TaskResult | TaskStep
 ```
 
 There is no second low-level `(runtime, image)` handler signature. Scheduler itself creates the `Tick` and invokes `Task.handler` directly.
@@ -318,6 +318,52 @@ if button := tick.match(UI.BUTTON):
 
 Read OCR text with `result.text` or inspect `result.best`, `score`, `boxes`, and `texts`.
 
+Click and swipe options describe the physical input only (`duration`, the point `resolver`, the
+path `interpolation`). To wait for the UI to react, return `CONTINUE.after(...)` instead of
+sleeping inside the action.
+
+### Stable matches
+
+A button that is still sliding or fading in can be recognized before it is ready to be tapped.
+`tick.stable()` returns the match only after the element has held still:
+
+```python
+def claim(tick):
+    if button := tick.stable(UI.CLAIM, frames=3, duration=300):
+        button.click()
+        return CONTINUE.after(500)
+    return CONTINUE
+```
+
+The locator must hit on `frames` consecutive ticks (default 2), for at least `duration`
+milliseconds, with no box coordinate moving more than `drift` pixels (default 2) between frames.
+Until then, and on a miss, it returns `None`. Movement or a miss restarts the count. Calling it
+twice in one tick counts one frame.
+
+### Action cooldown and backoff
+
+`tick.cooldown(key, delay)` answers "may this action run now?" and starts the wait when it says
+yes. Use it to avoid tapping the same control on every tick while the game is still responding:
+
+```python
+def confirm(tick):
+    if button := tick.match(UI.CONFIRM):
+        if tick.cooldown(UI.CONFIRM, (400, 800, 1_500)):
+            button.click()
+        return CONTINUE
+    return DONE
+```
+
+A single delay such as `500`, a `timedelta`, or `timing.random(400, 600)` gives a fixed cooldown.
+A sequence gives stepped backoff: the first tap is immediate, the next waits 400 ms, then 800 ms,
+then 1 500 ms for every tap after that. When the key is a locator, a miss in `tick.match()` or
+`tick.stable()` resets it, so the sequence starts over the next time the element appears. Any
+other hashable key works too; clear it yourself with `tick.reset_cooldown(key)`.
+
+Both helpers measure time on the execution clock, which excludes scheduler pauses and time spent
+preempted. Their records are cleared when the task is preempted, the scheduler stops, or a guard
+returns `INVALIDATE`, because the screen may have changed in the meantime.
+
 ## TaskResult: CONTINUE, YIELD, DONE
 
 `CONTINUE`, `YIELD`, and `DONE` are short aliases for `TaskResult` values.
@@ -359,6 +405,32 @@ safe task-switch boundary
 ```
 
 Only `YIELD` explicitly makes an unfinished task preemptible.
+
+### Pacing the next tick
+
+`app.run(interval=...)` sets the default delay between two ticks of the same task. A handler
+overrides it for one tick with `.after()`:
+
+```python
+from datetime import timedelta
+from maaplus import CONTINUE, YIELD, timing
+
+
+def handler(tick):
+    if tick.match(UI.TAP_FAST):
+        tick.click((640, 360))
+        return CONTINUE.after(30)                      # shorter than interval: rapid tapping
+
+    if button := tick.match(UI.OPEN_CHEST):
+        button.click()
+        return CONTINUE.after(timing.random(800, 1_200))  # let the animation play
+
+    return YIELD.after(timedelta(seconds=5))           # idle check; others may take over
+```
+
+The delay replaces `interval` in either direction. `CONTINUE.after(...)` keeps ownership of the UI
+for the whole wait, while `YIELD.after(...)` lets a higher-priority task start during it. `.after()`
+returns a `TaskStep`; `DONE.after(...)` raises `ValueError` because a finished task has no next tick.
 
 ## Tasks and scheduling
 

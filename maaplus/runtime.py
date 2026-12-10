@@ -103,9 +103,6 @@ class MatchResult:
         self,
         resolver: PointResolver | None = None,
         duration: Timing | None = None,
-        *,
-        pre_delay: Timing | None = None,
-        post_delay: Timing | None = None,
     ) -> bool:
         """Click the recognition box through the runtime area-click policy."""
         if not self.hit or self._click_area is None:
@@ -115,13 +112,7 @@ class MatchResult:
         if box is None:
             return False
 
-        return self._click_area(
-            box,
-            resolver=resolver,
-            duration=duration,
-            pre_delay=pre_delay,
-            post_delay=post_delay,
-        )
+        return self._click_area(box, resolver=resolver, duration=duration)
 
 
 class Runtime:
@@ -236,9 +227,6 @@ class Runtime:
         area: Rect,
         resolver: PointResolver | None = None,
         duration: Timing | None = None,
-        *,
-        pre_delay: Timing | None = None,
-        post_delay: Timing | None = None,
     ) -> bool:
         """Resolve one point inside ``area`` and perform a normal click there."""
         x, y, width, height = area
@@ -255,45 +243,16 @@ class Runtime:
             resolver_name,
         )
 
-        return self.click(
-            point,
-            duration,
-            pre_delay=pre_delay,
-            post_delay=post_delay,
-        )
+        return self.click(point, duration)
 
-    def click(
-        self,
-        point: Point,
-        duration: Timing | None = None,
-        *,
-        pre_delay: Timing | None = None,
-        post_delay: Timing | None = None,
-    ) -> bool:
-        """Press one exact point using runtime defaults unless an option is overridden."""
-        config = self.interaction.click
+    def click(self, point: Point, duration: Timing | None = None) -> bool:
+        """Press one exact point for the runtime default duration unless overridden."""
         duration_ms = resolve_timing(
-            config.duration if duration is None else duration,
+            self.interaction.click.duration if duration is None else duration,
             name="click duration",
         )
-        pre_delay_ms = resolve_timing(
-            config.pre_delay if pre_delay is None else pre_delay,
-            name="click pre_delay",
-        )
-        post_delay_ms = resolve_timing(
-            config.post_delay if post_delay is None else post_delay,
-            name="click post_delay",
-        )
+        controller_logger.debug("click point=%s duration_ms=%d", point, duration_ms)
 
-        controller_logger.debug(
-            "click point=%s duration_ms=%d pre_delay_ms=%d post_delay_ms=%d",
-            point,
-            duration_ms,
-            pre_delay_ms,
-            post_delay_ms,
-        )
-
-        self._sleep(pre_delay_ms)
         self._wait_action_interval()
 
         self._touch_down(point)
@@ -303,7 +262,6 @@ class Runtime:
             self._touch_up()
 
         self._last_input_end = time.monotonic()
-        self._sleep(post_delay_ms)
         return True
 
     def swipe(
@@ -311,8 +269,6 @@ class Runtime:
         points: Sequence[Point],
         duration: Timing | None = None,
         *,
-        pre_delay: Timing | None = None,
-        post_delay: Timing | None = None,
         interpolation: PathInterpolator | None = None,
     ) -> bool:
         """Move through a point path using runtime defaults unless overridden."""
@@ -325,29 +281,15 @@ class Runtime:
             config.duration if duration is None else duration,
             name="swipe duration",
         )
-        pre_delay_ms = resolve_timing(
-            config.pre_delay if pre_delay is None else pre_delay,
-            name="swipe pre_delay",
-        )
-        post_delay_ms = resolve_timing(
-            config.post_delay if post_delay is None else post_delay,
-            name="swipe post_delay",
-        )
 
         resolved_path = tuple((interpolation or config.interpolation)(raw_path))
         if len(resolved_path) < 2:
             raise ValueError("path interpolation must return at least two points")
 
         controller_logger.debug(
-            "swipe points=%s path=%s duration_ms=%d pre_delay_ms=%d post_delay_ms=%d",
-            raw_path,
-            resolved_path,
-            duration_ms,
-            pre_delay_ms,
-            post_delay_ms,
+            "swipe points=%s path=%s duration_ms=%d", raw_path, resolved_path, duration_ms,
         )
 
-        self._sleep(pre_delay_ms)
         self._wait_action_interval()
 
         self._touch_down(resolved_path[0])
@@ -364,7 +306,6 @@ class Runtime:
             self._touch_up()
 
         self._last_input_end = time.monotonic()
-        self._sleep(post_delay_ms)
         return True
 
     def _wait_action_interval(self) -> None:

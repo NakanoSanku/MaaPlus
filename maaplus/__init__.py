@@ -26,6 +26,7 @@ from .task import (
     TaskHandler,
     TaskResult,
     TaskStatus,
+    TaskStep,
     TaskTimeoutError,
 )
 from .tick import Tick
@@ -81,6 +82,7 @@ __all__ = [
     "TaskHandler",
     "TaskResult",
     "TaskStatus",
+    "TaskStep",
     "TaskTimeoutError",
     "Tick",
     "Timing",

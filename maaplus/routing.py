@@ -8,7 +8,7 @@ from enum import Enum, auto
 from time import monotonic
 from typing import Generic, Protocol, TypeVar
 
-from .task import TaskHandler, TaskResult
+from .task import TaskHandler, TaskResult, TaskStep
 from .locator import Locator
 from .tick import Tick
 
@@ -113,7 +113,7 @@ class RoutedTaskHandler(Generic[ContextT]):
     timeout: int | None = 30_000
     yield_on_wait: bool = False
 
-    def __call__(self, tick: Tick) -> TaskResult:
+    def __call__(self, tick: Tick) -> TaskResult | TaskStep:
         context = getattr(tick, "context", None)
         # After reaching the target, the task owns the context until it yields
         # and another task takes over. This allows the business handler to

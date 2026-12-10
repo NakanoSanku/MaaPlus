@@ -49,7 +49,13 @@ def random(min_ms: int, max_ms: int) -> TimingResolver:
     return lambda: _random.randint(minimum, maximum)
 
 
-def resolve(value: Timing, *, name: str = "timing") -> int:
-    """Resolve a fixed or dynamic timing value and validate the result."""
+def resolve(value: Timing | timedelta, *, name: str = "timing") -> int:
+    """Resolve integer milliseconds, a ``timedelta``, or a timing strategy to milliseconds.
+
+    A strategy is called once per resolution, so ``random(40, 80)`` samples a new value each time.
+    The result is always a non-negative integer.
+    """
+    if isinstance(value, timedelta):
+        return milliseconds(value, name=name)
     resolved = value() if callable(value) else value
     return _validate_milliseconds(resolved, name=name)
