@@ -90,6 +90,34 @@ class Tick:
             self.context._cooldowns.pop((_BY_IDENTITY, id(locator)), None)
         return result
 
+    def match_any(self, *locators: Locator) -> tuple[Locator, MatchResult] | None:
+        """Return the first locator that hits, with its result, or ``None`` when none do.
+
+        Locators are tried in argument order and matching stops at the first hit.
+        """
+        if not locators:
+            raise ValueError("match_any requires at least one locator")
+        for locator in locators:
+            result = self.match(locator)
+            if result.hit:
+                return locator, result
+        return None
+
+    def match_all(self, *locators: Locator) -> tuple[MatchResult, ...] | None:
+        """Return every result in argument order when all locators hit, otherwise ``None``.
+
+        Matching stops at the first miss.
+        """
+        if not locators:
+            raise ValueError("match_all requires at least one locator")
+        results: list[MatchResult] = []
+        for locator in locators:
+            result = self.match(locator)
+            if not result.hit:
+                return None
+            results.append(result)
+        return tuple(results)
+
     def cooldown(
         self, key: object, delay: Timing | timedelta | Sequence[Timing | timedelta],
     ) -> bool:

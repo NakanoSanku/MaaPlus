@@ -322,6 +322,26 @@ Click and swipe options describe the physical input only (`duration`, the point 
 path `interpolation`). To wait for the UI to react, return `CONTINUE.after(...)` instead of
 sleeping inside the action.
 
+### Matching several locators
+
+`tick.match_any()` returns the first locator that hits together with its result, trying them in
+order and stopping at the first hit. `tick.match_all()` returns every result only when all of
+them hit, stopping at the first miss. Both return `None` otherwise and reuse the tick's cache:
+
+```python
+def dismiss(tick):
+    if found := tick.match_any(UI.CLOSE, UI.SKIP, UI.CONFIRM):
+        locator, result = found
+        result.click()
+        return CONTINUE.after(300)
+
+    if results := tick.match_all(UI.LOBBY_TITLE, UI.START):
+        results[-1].click()          # START, known to be on the lobby screen
+        return CONTINUE.after(500)
+
+    return CONTINUE
+```
+
 ### Action cooldown and backoff
 
 `tick.cooldown(key, delay)` answers "may this action run now?" and starts the wait when it says
@@ -345,6 +365,39 @@ works too; clear it yourself with `tick.reset_cooldown(key)`.
 Cooldowns are measured on the execution clock, which excludes scheduler pauses and time spent
 preempted. They are cleared when the task is preempted, the scheduler stops, or a guard returns
 `INVALIDATE`, because the screen may have changed in the meantime.
+
+### Human-like input
+
+By default every tap hits the exact center of its target for a fixed 50 ms. Pass
+`InteractionConfig.human()` to vary taps, swipes, and the gap between actions:
+
+```python
+from maaplus import App, InteractionConfig
+
+app = App.from_maa(
+    tasker=tasker,
+    controller=controller,
+    resource=resource,
+    interaction=InteractionConfig.human(),
+)
+```
+
+The preset is built from three strategies that use only the standard library, and each can be
+used on its own in a `ClickConfig`, a `SwipeConfig`, or a single call:
+
+| Strategy | Effect |
+| --- | --- |
+| `point.gaussian(sigma=0.25, padding=0.0)` | Tap points cluster around the center and never leave the box. |
+| `path.bezier(samples=20, curve=0.15, jitter=0.0)` | Swipes bow slightly to one side and ease in and out; start and end stay exact. |
+| `timing.gaussian(mean_ms, std_ms, min_ms=0, max_ms=None)` | Durations vary around a mean within fixed limits. |
+
+```python
+from maaplus import path, point, timing
+
+button.click(point.gaussian(sigma=0.15), timing.gaussian(70, 15, min_ms=40))
+tick.swipe([(200, 800), (300, 350)], interpolation=path.bezier(curve=0.2, jitter=2))
+return CONTINUE.after(timing.gaussian(900, 200, min_ms=500, max_ms=1_500))
+```
 
 ## TaskResult: CONTINUE, YIELD, DONE
 

@@ -49,6 +49,33 @@ def random(min_ms: int, max_ms: int) -> TimingResolver:
     return lambda: _random.randint(minimum, maximum)
 
 
+def gaussian(
+    mean_ms: int, std_ms: int, *, min_ms: int = 0, max_ms: int | None = None,
+) -> TimingResolver:
+    """Return a timing strategy that samples around ``mean_ms`` within ``[min_ms, max_ms]``."""
+    mean = _validate_milliseconds(mean_ms, name="mean_ms")
+    deviation = _validate_milliseconds(std_ms, name="std_ms")
+    minimum = _validate_milliseconds(min_ms, name="min_ms")
+    maximum = None if max_ms is None else _validate_milliseconds(max_ms, name="max_ms")
+    if minimum > mean:
+        raise ValueError("min_ms must be <= mean_ms")
+    if maximum is not None and mean > maximum:
+        raise ValueError("mean_ms must be <= max_ms")
+    if deviation == 0:
+        return lambda: mean
+
+    def sample() -> int:
+        for _ in range(8):
+            value = round(_random.gauss(mean, deviation))
+            if value >= minimum and (maximum is None or value <= maximum):
+                return value
+        # Rejection keeps the tails from piling up on the limits; clamping is the rare fallback.
+        value = max(value, minimum)
+        return value if maximum is None else min(value, maximum)
+
+    return sample
+
+
 def resolve(value: Timing | timedelta, *, name: str = "timing") -> int:
     """Resolve integer milliseconds, a ``timedelta``, or a timing strategy to milliseconds.
 
