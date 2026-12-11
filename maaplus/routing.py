@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import timedelta
 from enum import Enum, auto
 from time import monotonic
 from typing import Generic, Protocol, TypeVar
@@ -11,6 +12,7 @@ from .task import TaskHandler, TaskResult, TaskStep
 from .locator import Locator
 from .log import get_logger
 from .tick import Tick
+from .timing import milliseconds
 
 ContextT = TypeVar("ContextT")
 logger = get_logger(__name__)
@@ -40,10 +42,23 @@ class Navigator(Protocol[ContextT]):
 
 
 class GraphNavigator(Generic[ContextT]):
-    """Stateless scene detection and shortest-path navigation, one action per tick."""
+    """Stateless scene detection and shortest-path navigation, one action per tick.
 
-    def __init__(self, *, on_unknown: Callable[[Tick], None] | None = None) -> None:
+    A scene transition usually takes longer than one scheduler interval, and the source scene
+    stays recognizable while it plays. ``action_cooldown`` stops the same link action from
+    being repeated during that time: after it runs once, the navigator only observes until the
+    cooldown has passed. Pacing is per task execution and restarts when the route is
+    invalidated. The default ``0`` repeats the action on every tick that still shows the source.
+    """
+
+    def __init__(
+        self,
+        *,
+        on_unknown: Callable[[Tick], None] | None = None,
+        action_cooldown: int | timedelta = 0,
+    ) -> None:
         self.on_unknown = on_unknown
+        self.action_cooldown = milliseconds(action_cooldown, name="action_cooldown")
         self._scenes: dict[ContextT, Locator | Callable[[Tick], bool]] = {}
         self._links: dict[ContextT, list[tuple[ContextT, Locator | Callable[[Tick], object]]]] = {}
 
@@ -94,12 +109,22 @@ class GraphNavigator(Generic[ContextT]):
             visited.add(scene)
             if scene == target:
                 if callable(first_action):
-                    first_action(tick)
+                    if self._may_act(tick, current, first_action):
+                        first_action(tick)
                 elif result := tick.match(first_action):
-                    result.click()
+                    # Only a visible control starts the cooldown.
+                    if self._may_act(tick, current, first_action):
+                        result.click()
                 return NavigationState.WAITING
             pending.extend((neighbor, first_action) for neighbor, _ in self._links[scene])
         return NavigationState.FAILED
+
+    def _may_act(self, tick: Tick, source: ContextT, action: object) -> bool:
+        """Whether the link action leaving ``source`` is outside its cooldown, starting one."""
+        if not self.action_cooldown:
+            return True
+        # Keyed by source as well: one control (a shared Back button) may serve several links.
+        return tick.cooldown((self, source, id(action)), self.action_cooldown)
 
 
 @dataclass(slots=True)

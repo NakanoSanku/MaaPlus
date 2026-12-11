@@ -649,7 +649,7 @@ class Scene(Enum):
     EXPLORE = auto()
     DRAW = auto()
 
-nav = GraphNavigator[Scene]()
+nav = GraphNavigator[Scene](action_cooldown=1_500)
 nav.scene(Scene.HOME, HomeUI.MARKER)
 nav.scene(Scene.EXPLORE, ExploreUI.MARKER)
 nav.scene(Scene.DRAW, DrawUI.MARKER)
@@ -661,6 +661,11 @@ nav.link(Scene.DRAW, Scene.HOME, CommonUI.BACK)
 ```
 
 It detects the current scene on each navigation tick and takes one step along a shortest path.
+
+Set `action_cooldown` to at least the length of your slowest scene transition. While a transition
+plays, the source scene usually still matches; without a cooldown the navigator taps the link
+again on every tick and can tap straight through the next screen. With one, it taps once and then
+only watches until the scene changes or the cooldown passes. The default is `0` (no cooldown).
 
 ### Custom navigator
 
@@ -908,7 +913,9 @@ def reconnect(runtime, error):
     return True
 
 
-app.scheduler.runtime.on_screencap_error = reconnect
+app = App.from_maa(
+    tasker=tasker, controller=controller, resource=resource, on_screencap_error=reconnect,
+)
 ```
 
 ### Scheduler

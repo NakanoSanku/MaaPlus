@@ -12,6 +12,7 @@ from .guard import Guard, GuardHandler
 from .interaction import InteractionConfig
 from .log import get_logger
 from .routing import Navigator, routed
+from .runtime import Runtime
 from .scheduler import Scheduler
 from .task import ExecutionSummary, Task, TaskFailedError, TaskFailure, TaskHandler, TaskStatus
 from .timing import milliseconds
@@ -113,11 +114,13 @@ class App(Generic[ContextT]):
         debug: Debug | None = None,
         guards: Iterable[Guard] | None = None,
         on_event: EventListener | None = None,
+        on_screencap_error: Callable[[Runtime, Exception], bool] | None = None,
     ) -> App[ContextT]:
         """Build an app from MaaFramework objects prepared by the application.
 
         Create and connect the native controller and load resource bundles before calling this
         method. With ``bind=True``, the resource and controller are bound to the supplied tasker.
+        ``on_screencap_error`` may repair a failed capture; see ``Runtime.screenshot()``.
         """
         return cls(
             Scheduler.from_maa(
@@ -127,6 +130,7 @@ class App(Generic[ContextT]):
                 bind=bind,
                 interaction=interaction,
                 debug=debug,
+                on_screencap_error=on_screencap_error,
             ),
             navigator=navigator,
             guards=guards,

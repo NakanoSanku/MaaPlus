@@ -130,6 +130,7 @@ class Scheduler:
         debug: Debug | None = None,
         guards: Iterable[Guard] | None = None,
         on_event: EventListener | None = None,
+        on_screencap_error: Callable[[Runtime, Exception], bool] | None = None,
     ) -> Scheduler:
         if bind and not tasker.bind(resource, controller):
             raise RuntimeError("Failed to bind MaaFramework resource/controller to tasker")
@@ -144,6 +145,7 @@ class Scheduler:
                 resource=resource,
                 interaction=interaction,
                 debug=debug,
+                on_screencap_error=on_screencap_error,
             ),
             guards=guards,
             on_event=on_event,
