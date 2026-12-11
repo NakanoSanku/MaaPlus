@@ -5,10 +5,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum, auto
 from time import monotonic
-from typing import Any, TypeAlias
+from typing import Any, TypeAlias, TypeVar
 
 from .tick import Tick
 from .timing import Timing, resolve as resolve_timing
+
+StateT = TypeVar("StateT")
 
 
 class TaskResult(Enum):
@@ -74,7 +76,6 @@ class ExecutionContext:
 
     task_name: str
     attempt: int = 0
-    state: dict[object, Any] = field(default_factory=dict)
     started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     started_monotonic: float = field(default_factory=monotonic, repr=False)
     # Scheduler-owned routing state. It is cleared when a suspended task is
@@ -87,6 +88,27 @@ class ExecutionContext:
     excluded_seconds: float = field(default=0.0, init=False, repr=False)
     _excluded_since: float | None = field(default=None, init=False, repr=False)
     _cooldowns: dict[object, _Cooldown] = field(default_factory=dict, init=False, repr=False)
+    # One object per state factory, created on first use; see ``state_of()``.
+    _state: dict[object, Any] = field(default_factory=dict, init=False, repr=False)
+    # Execution-clock time of the first tick in the current run of ticks without activity.
+    stall_since_ms: float | None = field(default=None, init=False, repr=False)
+
+    def state_of(self, factory: type[StateT] | Callable[[], StateT]) -> StateT:
+        """Return this execution's state object for ``factory``, creating it on first use.
+
+        ``factory`` is called without arguments and is also the lookup key, so pass the same
+        class or function each time. A retry, a new submission, or the next periodic run has a
+        new context and therefore starts from a fresh object.
+        """
+        if not callable(factory):
+            raise TypeError("state factory must be callable")
+        try:
+            return self._state[factory]
+        except KeyError:
+            state = self._state[factory] = factory()
+            return state
+        except TypeError as exc:
+            raise TypeError("state factory must be hashable") from exc
 
     def suspend_timeout(self, now: float) -> None:
         """Exclude time until this execution owns the UI again."""
@@ -112,6 +134,7 @@ class ExecutionContext:
         # The screen may have changed while another owner had the UI, so earlier
         # action pacing no longer describes it.
         self._cooldowns.clear()
+        self.stall_since_ms = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +189,8 @@ class Task:
     handler: TaskHandler
     priority: int = 0
     timeout: int | None = None
+    # Fail when the handler neither matched nor acted for this long; see ``Scheduler``.
+    stall_timeout: int | None = None
     retries: int = 0
     retry_delay: int = 0
     continue_recurring: bool = False
@@ -181,6 +206,11 @@ class Task:
             not isinstance(self.timeout, int) or isinstance(self.timeout, bool) or self.timeout <= 0
         ):
             raise ValueError("task timeout must be a positive integer in milliseconds")
+        if self.stall_timeout is not None and (
+            not isinstance(self.stall_timeout, int) or isinstance(self.stall_timeout, bool)
+            or self.stall_timeout <= 0
+        ):
+            raise ValueError("task stall_timeout must be a positive integer in milliseconds")
         if not isinstance(self.retries, int) or isinstance(self.retries, bool) or self.retries < 0:
             raise ValueError("task retries must be a non-negative integer")
         if not isinstance(self.retry_delay, int) or isinstance(self.retry_delay, bool) or self.retry_delay < 0:

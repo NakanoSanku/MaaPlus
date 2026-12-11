@@ -14,6 +14,7 @@ from .events import EventKind, EventListener, SchedulerEvent
 from .guard import Guard, GuardAbort, GuardAbortError, GuardLoopError, GuardResult
 from .interaction import InteractionConfig
 from .log import current_instance, get_logger
+from .routing import RoutedTaskHandler
 from .runtime import Runtime
 from .task import (
     ExecutionContext,
@@ -551,9 +552,13 @@ class Scheduler:
                     tick_elapsed_ms,
                 )
                 # The guard may have changed the screen. Do not run a handler
-                # against the stale image; the next tick gets a fresh one.
+                # against the stale image; the next tick gets a fresh one. Whatever the
+                # handler was stalled on is no longer what is on screen either.
+                execution.stall_since_ms = None
                 return TaskResult.CONTINUE
 
+            # Only what the handler itself does counts as its progress.
+            tick._mark_active(False)
             handler_started = monotonic()
             result = task.handler(tick)
         except Exception:
@@ -575,6 +580,8 @@ class Scheduler:
                 f"Task {task.name!r} handler must return TaskResult or TaskStep, "
                 f"got {type(result).__name__}"
             )
+
+        self._check_stall(task, tick, execution, result)
 
         logger.debug(
             "handler result task=%s result=%s next_delay_ms=%s handler_ms=%.1f tick_ms=%.1f",
@@ -670,6 +677,32 @@ class Scheduler:
             reason=reason, error=error,
         )
         return error
+
+    @staticmethod
+    def _check_stall(
+        task: Task, tick: Tick, execution: ExecutionContext, result: TaskResult | TaskStep,
+    ) -> None:
+        """Fail a task whose handler has neither matched nor acted for ``stall_timeout``."""
+        if task.stall_timeout is None:
+            return
+        outcome = result.result if isinstance(result, TaskStep) else result
+        if outcome is TaskResult.DONE:
+            return
+        # Restoring the route is bounded by the navigation timeout instead.
+        navigating = isinstance(task.handler, RoutedTaskHandler) and not execution.route_ready
+        if navigating or tick.active:
+            execution.stall_since_ms = None
+            return
+        now_ms = execution.elapsed_ms(monotonic())
+        if execution.stall_since_ms is None:
+            execution.stall_since_ms = now_ms
+            return
+        stalled_ms = now_ms - execution.stall_since_ms
+        if stalled_ms > task.stall_timeout:
+            raise TaskTimeoutError(
+                f"Task {task.name!r} recognized nothing and sent no input for "
+                f"{stalled_ms:.1f} ms (stall_timeout {task.stall_timeout} ms)"
+            )
 
     @staticmethod
     def _check_timeout(task: Task, execution: ExecutionContext) -> None:

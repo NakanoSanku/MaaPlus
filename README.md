@@ -80,6 +80,7 @@ uv add "maaplus[debug]"
 ## 4. 最小完整示例
 
 ```python
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from enum import Enum, auto
 
@@ -99,7 +100,6 @@ from maaplus import (
     path,
     timing,
 )
-from dataclasses import replace
 
 
 # 1. 定义 UI（直接使用 MaaFramework 原生参数）
@@ -169,27 +169,38 @@ def guard_confirm(tick: Tick):
 
 
 # 6. 注册业务任务（绑定目标场景 context=Scene.BATTLE_MAP）
-@app.task("farm", context=Scene.BATTLE_MAP, priority=1, timeout=timedelta(minutes=30))
+@dataclass
+class FarmState:
+    rounds: int = 0
+    battle_start: float | None = None
+
+
+@app.task(
+    "farm", context=Scene.BATTLE_MAP, priority=1,
+    timeout=timedelta(minutes=30),
+    stall_timeout=timedelta(seconds=60),    # 连续 60 秒既没识别到任何东西也没操作 -> 判定卡死
+)
 def farm_handler(tick: Tick):
-    done = tick.state.setdefault("rounds", 0)
+    state = tick.state_of(FarmState)        # 本次执行独享；重试/重新提交/下一轮周期自动重建
 
     # 战斗与结算：绝不让出，按状态动态调节下一帧间隔
     if hit := tick.match_any(GameUI.REWARD, GameUI.IN_BATTLE):
         loc, res = hit
         if loc is GameUI.IN_BATTLE:
-            started = tick.state.setdefault("battle_start", tick.elapsed_ms())
-            if tick.elapsed_ms() - started > 120_000:
+            if state.battle_start is None:
+                state.battle_start = tick.elapsed_ms()
+            if tick.elapsed_ms() - state.battle_start > 120_000:
                 raise TimeoutError("战斗超时")
             return CONTINUE.after(1200)
-        tick.state.pop("battle_start", None)
+        state.battle_start = None
         if tick.cooldown(loc, (250, 500, 1000)):
             tick.mark("last_input", label="reward")
             res.click()
-            tick.state["rounds"] = done + 1
+            state.rounds += 1
         return CONTINUE.after(250)
 
     # 回合安全边界：检查完成或高优抢占
-    if done >= 5:
+    if state.rounds >= 5:
         return DONE
     if tick.preemption_pending:
         return YIELD
@@ -218,7 +229,8 @@ app.run(interval=300)
 - `MatchResult` 可直接作为布尔值判断（`if res := tick.match(...): res.click()`）。
 
 ### 5.2 冷却、状态与执行时钟
-- `tick.state`：每次任务执行独享的 `dict`，任务重试或重新启动时自动清空。
+- `tick.state_of(StateClass)`：返回本次任务执行独享的状态对象。把状态定义成带默认值的 `@dataclass`，把**类本身**传进去；同一次执行内每帧拿到同一个实例，任务重试、重新提交或下一轮周期触发时自动重建。不同的状态类互不干扰。
+- `stall_timeout`（`app.task(..., stall_timeout=...)`）：业务 `handler` 连续这么久**既没有任何 `match` 命中、也没有点击/滑动**就抛 `TaskTimeoutError`（走重试策略与 Debug 失败落盘）。任意一帧有命中或输入就重新计时；暂停、被抢占、Guard 处理的帧、导航途中的帧、返回 `DONE` 的帧都不计入。
 - `tick.cooldown(key, delay)`：支持固定间隔（如 `500`）或阶梯退避（如 `(300, 600, 1200)`）。**如果把 `locator` 本身作为 `key`，该元素某帧未命中时冷却会自动重置**，非常适合“点击后防连点、消失后再出现立即响应”。
 - `tick.elapsed_ms()`：当前任务的**纯执行毫秒数**，自动扣除调度器暂停和被高优任务抢占的时间，用来判断阶段超时不会误杀。
 - `tick.preemption_pending`：布尔值，当有更高优先级任务就绪（含截屏期间刚到期的定时任务）或外部请求暂停/停止时为 `True`。
@@ -264,6 +276,8 @@ app.run(interval=300)
 | **守卫作用域** | 使用 `@app.guard(..., tasks=(...))` 或 `exclude_tasks=(...)` | 在 Guard 函数里手写大段 `if tick.context.task_name in ...` 白黑名单 |
 | **终止信号** | 返回 `GuardResult.abort("reason", data=...)` | 在 Guard 里抛自定义异常绕开 `GuardAbortError` |
 | **原生缓存** | 信任 `Runtime.screenshot()` 已自动调用 `tasker.clear_cache()` | 为了清缓存或做截屏降级去覆写 `Runtime.screenshot()`（改用 `on_screencap_error`） |
+| **任务状态** | 定义 `@dataclass` 状态类并用 `tick.state_of(MyState)` 取用 | 使用已移除的 `tick.state[...]` / `tick.context.state`，或用模块级全局变量存执行状态 |
+| **卡死检测** | 给长跑任务配 `stall_timeout=timedelta(seconds=60)` | 自己在 `handler` 里维护“多久没识别到东西”的计时器 |
 | **属性与哈希** | `app.failures` 是属性（tuple），不是方法；MaaFramework Locator 含 `list` 字段不可哈希，勿直接当 `dict` key | 写成 `app.failures()` 或 `{GameUI.BTN: ...}` |
 
 ---

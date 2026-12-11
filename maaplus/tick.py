@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from time import monotonic
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, TypeVar, cast
 
 from .geometry import PathInterpolator, Point, PointResolver, Rect
 from .locator import _RECOGNITION_TYPES, Locator
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
     from .task import ExecutionContext
 
+StateT = TypeVar("StateT")
 _LOCATOR_TYPES = tuple(_RECOGNITION_TYPES)
 # Namespace for cooldown keys derived from an object's identity.
 _BY_IDENTITY = object()
@@ -51,6 +52,9 @@ class Tick:
     _matches: dict[int, tuple[Locator, MatchResult]] = field(
         default_factory=dict, init=False, repr=False, compare=False,
     )
+    # Set by a hit or an input; the scheduler clears it before the task handler runs so that
+    # guard activity is not mistaken for the task's own progress.
+    _active: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.execution is None:
@@ -63,10 +67,30 @@ class Tick:
         """State for this task execution, fresh for each scheduled run."""
         return cast("ExecutionContext", self.execution)
 
+    def state_of(self, factory: type[StateT] | Callable[[], StateT]) -> StateT:
+        """Return this execution's state object for ``factory``, creating it on first use.
+
+        Define the state as a class, usually a dataclass with defaults, and pass the class::
+
+            @dataclass
+            class FarmState:
+                rounds: int = 0
+
+            state = tick.state_of(FarmState)
+
+        The same object comes back on every tick of this execution. A retry, a new submission,
+        or the next periodic run starts from a fresh one. ``factory`` must be callable without
+        arguments and hashable.
+        """
+        return self.context.state_of(factory)
+
     @property
-    def state(self) -> dict[object, Any]:
-        """Mutable state owned by this execution."""
-        return self.context.state
+    def active(self) -> bool:
+        """Whether this tick has matched a locator or sent input since the handler began."""
+        return self._active
+
+    def _mark_active(self, active: bool = True) -> None:
+        object.__setattr__(self, "_active", active)
 
     def elapsed_ms(self) -> float:
         """Milliseconds this execution has run, excluding scheduler pauses and preemption.
@@ -93,7 +117,9 @@ class Tick:
             else:
                 result = self.runtime.match(locator, self.image, label=label)
             self._matches[id(locator)] = (locator, result)
-        if not result.hit:
+        if result.hit:
+            self._mark_active()
+        else:
             self.context._cooldowns.pop((_BY_IDENTITY, id(locator)), None)
         return result
 
@@ -171,6 +197,7 @@ class Tick:
 
     def click(self, point: Point, duration: Timing | None = None) -> bool:
         """Click one exact point."""
+        self._mark_active()
         return self.runtime.click(point, duration)
 
     def click_area(
@@ -180,6 +207,7 @@ class Tick:
         duration: Timing | None = None,
     ) -> bool:
         """Resolve a point inside one rectangular area and click it."""
+        self._mark_active()
         return self.runtime.click_area(area, resolver=resolver, duration=duration)
 
     def swipe(
@@ -189,4 +217,5 @@ class Tick:
         *,
         interpolation: PathInterpolator | None = None,
     ) -> bool:
+        self._mark_active()
         return self.runtime.swipe(points, duration, interpolation=interpolation)

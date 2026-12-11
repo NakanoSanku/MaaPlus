@@ -218,7 +218,7 @@ class App(Generic[ContextT]):
         priority: int = 0, timeout: int | timedelta | None = None, retries: int = 0,
         retry_delay: int | timedelta = 0, continue_recurring: bool = False,
         navigation_max_steps: int = 100, navigation_timeout: int | timedelta | None = 30_000,
-        yield_on_wait: bool = False,
+        yield_on_wait: bool = False, stall_timeout: int | timedelta | None = None,
     ) -> TaskHandle: ...
 
     @overload
@@ -227,7 +227,7 @@ class App(Generic[ContextT]):
         priority: int = 0, timeout: int | timedelta | None = None, retries: int = 0,
         retry_delay: int | timedelta = 0, continue_recurring: bool = False,
         navigation_max_steps: int = 100, navigation_timeout: int | timedelta | None = 30_000,
-        yield_on_wait: bool = False,
+        yield_on_wait: bool = False, stall_timeout: int | timedelta | None = None,
     ) -> Callable[[TaskHandler], TaskHandle]: ...
 
     def task(
@@ -244,13 +244,22 @@ class App(Generic[ContextT]):
         navigation_max_steps: int = 100,
         navigation_timeout: int | timedelta | None = 30_000,
         yield_on_wait: bool = False,
+        stall_timeout: int | timedelta | None = None,
     ) -> TaskHandle | Callable[[TaskHandler], TaskHandle]:
-        """Register a named task, directly or as a decorator."""
+        """Register a named task, directly or as a decorator.
+
+        ``timeout`` bounds the whole execution. ``stall_timeout`` fails it sooner when the handler
+        goes that long without a locator hit or an input, which is what a stuck task looks like.
+        """
         if not isinstance(name, str) or not name.strip():
             raise ValueError("task name must be a non-empty string")
         if name in self._tasks:
             raise ValueError(f"task name already registered: {name!r}")
         timeout_ms = None if timeout is None else milliseconds(timeout, name="timeout", positive=True)
+        stall_timeout_ms = (
+            None if stall_timeout is None
+            else milliseconds(stall_timeout, name="stall_timeout", positive=True)
+        )
         retry_delay_ms = milliseconds(retry_delay, name="retry_delay")
         navigation_timeout_ms = (
             None if navigation_timeout is None
@@ -263,6 +272,7 @@ class App(Generic[ContextT]):
                     retries=retries, retry_delay=retry_delay_ms, continue_recurring=continue_recurring,
                     navigation_max_steps=navigation_max_steps,
                     navigation_timeout=navigation_timeout_ms, yield_on_wait=yield_on_wait,
+                    stall_timeout=stall_timeout_ms,
                 )
             return register
         task_handler = handler
@@ -284,6 +294,7 @@ class App(Generic[ContextT]):
             handler=task_handler,
             priority=priority,
             timeout=timeout_ms,
+            stall_timeout=stall_timeout_ms,
             retries=retries,
             retry_delay=retry_delay_ms,
             continue_recurring=continue_recurring,
