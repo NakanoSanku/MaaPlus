@@ -1,1022 +1,276 @@
 # MaaPlus
 
-MaaPlus is a small code-first application layer on top of [MaaFramework](https://github.com/MaaXYZ/MaaFramework).
+**MaaPlus** 是构建在 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 之上的轻量级、代码优先（code-first）应用框架。
 
-For normal application development, start with these concepts:
+它的目标只有一句话：**消除写长跑自动化脚本时的工程样板代码，但绝不重造 MaaFramework 本身。**
 
-- `maa.pipeline.JTemplateMatch` / `JOCR` — describe what UI elements look like.
-- `Task` — one schedulable piece of work.
-- `TaskHandler` — the business logic executed for that task.
-- `Tick` — one handler invocation over one fixed screenshot.
-- `CONTINUE` / `YIELD` / `DONE` — tell MaaPlus what should happen after the handler returns.
-- `App` — register, schedule, route, and run tasks.
+- **它负责**：Tick 调度、优先级抢占、无状态场景导航、全局/作用域弹窗守卫、拟人化点击与滑动、截屏容错、多实例管理、结构化事件与失败现场取证。
+- **它不负责**：图像识别算法（直接使用 `maa.pipeline` 原生参数）、设备连接封装、Web 控制台或业务配置持久化。
 
-The core relationship is intentionally small:
+---
+
+## 1. 核心心智模型（读懂这三点就能写对代码）
+
+### 心智一：一帧一决策（Tick 驱动，严禁阻塞循环）
+
+在 MaaPlus 里，**任务函数 `handler(tick)` 不是一个从头跑到尾的脚本，而是“看着当前这一张截图做一次决策”的纯步骤函数**。
+
+每次调度器触发一帧（Tick）：
+1. 截取一张新图（并自动清理 MaaFramework 原生识别缓存，防止 7×24 内存泄漏）；
+2. 依次检查匹配当前任务作用域的 `Guard`；
+3. 若任务绑定了目标场景且尚未就位，由 `Navigator` 执行一步导航；
+4. 调用 `handler(tick)`，你只做**当前画面该做的一次操作**，然后立刻返回状态。
+
+### 心智二：用返回值控制“所有权”与“节拍”
+
+`handler(tick)` 必须返回以下三种状态之一（可链式附加 `.after(delay)`）：
+
+| 返回值 | 含义 | 是否允许高优任务抢占 | 典型场景 |
+| :--- | :--- | :--- | :--- |
+| `CONTINUE` | 任务继续执行，保持界面所有权 | **不允许**（防打断战斗/弹窗） | 战斗中、领奖中、副本内部 |
+| `YIELD` | 任务未结束，但当前处于安全边界 | **允许**（若有更高优任务或暂停/停止请求，立刻让出） | 回合结束、回到主界面/大厅 |
+| `DONE` | 本次执行彻底完成，释放所有权 | 已结束 | 达到目标次数、体力/门票耗尽 |
+| `CONTINUE.after(ms)` / `YIELD.after(ms)` | 覆写本次到下一次 Tick 的等待间隔 | 同上 | 战斗中降频 `CONTINUE.after(1200)`；狂点领奖提频 `CONTINUE.after(200)` |
+
+> **关键设计**：不要盲目到处返回 `YIELD`。在安全边界检查 `if tick.preemption_pending: return YIELD`，只有在真有更高优先级任务就绪、或外部请求暂停/停止时才让出，避免无意义的上下文切换。
+
+### 心智三：识别参数零封装，直接用 MaaFramework 原生对象
+
+MaaPlus 不发明自己的模板/OCR DSL。直接用 `maa.pipeline.JTemplateMatch`、`JOCR`、`JColorMatch` 等原生对象；继承 `maaplus.UI` 只是为了给它们自动注册可读名称（用于日志和 Debug 标注），不会改变对象本身。
+
+---
+
+## 2. 一次 Tick 的完整执行管线
 
 ```text
-Task
- ├── name
- ├── priority
- └── handler(tick)
-          ↓
-   CONTINUE / YIELD / DONE
+Scheduler.run(interval=...)
+  └─ Runtime.screenshot()
+       ├─ tasker.clear_cache()              # 每帧自动清原生缓存，防长跑内存泄漏
+       └─ controller.post_screencap()       # 失败时可触发 on_screencap_error 热切控制器并重试 1 次
+  └─ 构造 Tick(image, execution, preemption_pending)
+  └─ 依次运行符合作用域(tasks / exclude_tasks)的 Guard
+       ├─ GuardResult.HANDLED    -> 本帧结束，不进业务 handler
+       ├─ GuardResult.INVALIDATE -> 标记路由失效，下帧重新导航
+       └─ GuardResult.abort(reason, data=...) -> 抛出 GuardAbortError 终止本次任务（不重试）
+  └─ RoutedTaskHandler（若任务声明了 context=Scene.XXX）
+       ├─ route_ready == False -> Navigator.ensure(target, tick)
+       │    ├─ WAITING -> 返回 CONTINUE/YIELD（不进业务）
+       │    ├─ FAILED  -> 抛出 NavigationError
+       │    └─ READY   -> 置 route_ready = True，进入业务
+       └─ route_ready == True  -> 直接进入业务 handler(tick)
+  └─ 业务 handler(tick) -> CONTINUE / YIELD / DONE（或带 .after(ms)）
+  └─ 释放锁后派发 SchedulerEvent 给 on_event 监听器
 ```
 
-The lower-level `Runtime` and `Scheduler` APIs remain available when direct control is useful, but they are not required for a first project.
+---
 
-## Installation
+## 3. 安装与要求
 
-MaaPlus 1.4 targets Python 3.10+ and MaaFramework 5.13.0+.
+- **Python**：3.10+
+- **MaaFramework**：`maafw>=5.13.0`
 
 ```bash
 uv add maaplus
-# Or, with pip:
-pip install maaplus
-```
-
-The optional `debug` extra provides bounding-box images:
-
-```bash
+# 需要自动画框/失败截图取证时：
 uv add "maaplus[debug]"
-# pip install "maaplus[debug]" also works.
 ```
 
-**Working on MaaPlus itself:** clone this repository and run `uv sync --dev` to install its
-development environment. The package ships a `py.typed` marker for type checkers.
+---
 
-To build a wheel and source archive:
-
-```bash
-uv build
-```
-
-## Quick start
-
-Define UI elements with normal MaaFramework recognition parameters:
+## 4. 最小完整示例
 
 ```python
+from datetime import timedelta
+from enum import Enum, auto
+
 from maa.pipeline import JOCR, JTemplateMatch
-from maaplus import UI
-
-
-class LoginUI(UI):
-    START = JTemplateMatch(
-        template=["login/start.png"],
-        threshold=[0.85],
-    )
-    CLOSE = JOCR(expected=["关闭", "跳过"])
-    CONFIRM = JOCR(expected=["确认"])
-```
-
-Write a task handler:
-
-```python
-from maaplus import CONTINUE, DONE, Tick
-
-
-def login_handler(tick: Tick):
-    if close := tick.match(LoginUI.CLOSE):
-        close.click()
-        return CONTINUE
-
-    if start := tick.match(LoginUI.START):
-        start.click()
-        return CONTINUE
-
-    if confirm := tick.match(LoginUI.CONFIRM):
-        confirm.click()
-        return CONTINUE
-
-    return DONE
-```
-
-### Connect and run
-
-Create and connect the controller with MaaFramework's native API: `AdbController` for Android or
-`Win32Controller` for Windows. The application also creates the `Tasker` and loads the `Resource`.
-`App.from_maa()` binds these prepared objects and adds MaaPlus task scheduling.
-
-Register and run the task:
-
-```python
-from maaplus import App
-
-
-with App.from_maa(
-    tasker=tasker,
-    controller=controller,
-    resource=resource,
-) as app:
-    app.task("login", login_handler).submit()
-    app.run(interval=100)
-```
-
-That is enough for a basic MaaPlus application.
-
-The optional `UI` base gives locators names such as `LoginUI.START` in debug captions and logs.
-Plain classes still work.
-
-## Multiple device instances
-
-Use `InstanceManager` when the same application should run independently on more than one device.
-The factory receives the device identifier and must create fresh MaaFramework objects, navigators,
-guards, and debug writers for each instance:
-
-```python
-from maaplus import InstanceManager
-
-
-def build_app(config):
-    return create_app(
-        serial=config.device,
-        debug_dir=config.debug_dir,
-        configure_global_options=False,
-    )
-
-
-with InstanceManager(build_app, max_workers=2) as fleet:
-    # Configure MaaFramework's process-wide options once before creating the fleet.
-    fleet.create("phone-a", "emulator-5554")
-    fleet.create("phone-b", "emulator-5556")
-    for name in ("phone-a", "phone-b"):
-        fleet.get(name).task("daily", daily_handler).submit()
-    futures = fleet.start_all(interval=100)
-    for future in futures.values():
-        future.result()
-```
-
-The manager rejects duplicate instance names and device identifiers, keeps per-instance artifact
-directories, and exposes lifecycle state and health through `fleet.instances` or
-`fleet.snapshot(name)` (`health`, `failed_tasks`, and `current_task`). It uses a bounded thread
-executor in the current release.
-
-Every MaaPlus log record carries `record.instance`: the name of the managed instance whose thread
-produced it, or `"-"` outside `InstanceManager`. Put it in a format string to tell devices apart:
-
-```python
-import logging
-
-logging.basicConfig(format="%(asctime)s [%(instance)s] %(name)s: %(message)s")
-```
-
-That format works for MaaPlus loggers. To stamp records from your own loggers as well, add
-`InstanceLogFilter()` to the handler. `current_instance()` returns the same name, or `None`.
-
-## Bounding-box debugging
-
-Debug images are opt-in. Install the small image extra and pass a `Debug` sink while creating the
-application:
-
-```bash
-uv add "maaplus[debug]"
-```
-
-```python
-from maaplus import App, Debug
-
-app = App.from_maa(
-    tasker=tasker,
-    controller=controller,
-    resource=resource,
-    debug=Debug(".debug", max_images=200),
+from maaplus import (
+    App,
+    CONTINUE,
+    DONE,
+    Debug,
+    GraphNavigator,
+    GuardResult,
+    InteractionConfig,
+    SwipeConfig,
+    Tick,
+    UI,
+    YIELD,
+    path,
+    timing,
 )
-```
-
-Every `tick.match()` then writes a PNG containing the original screenshot, the static recognition
-ROI, and the returned hit box. `MatchResult.debug_path` points to that file. Green means a hit,
-blue means the search ROI, and red means a miss. The original screenshot coordinates stay unchanged;
-the caption is appended below the image. For an ad-hoc probe, draw any areas without another
-recognition call:
-
-```python
-path = tick.draw((100, 200, 80, 40), label="battle probe")
-```
-
-The PNG also stores the full coordinates and label as `maaplus` metadata. Draw failures are logged
-and do not stop a recognition tick; explicit `tick.draw()` validation errors are raised.
-
-Rendering every recognition is slow. `Debug(save="hits")` writes hits only, and
-`Debug(save="on_failure")` writes nothing while tasks succeed. The recognitions that were not
-written stay in memory (newest `buffer=50`) and are written automatically when a task fails
-terminally; call `debug.flush()` to write them at any other time. The buffer keeps the tick
-screenshots alive, so lower `buffer` when memory is tight.
-
-With the default `dedupe=True`, a recognition is not buffered again while its locator, outcome, and
-screenshot are unchanged. A task stuck on a frozen screen therefore cannot push earlier evidence
-out of the buffer. To keep specific moments regardless of how much follows, mark them:
-
-```python
-def handler(tick):
-    if button := tick.match(UI.START):
-        tick.mark("last_hit", label="start button")
-        button.click()
-        return CONTINUE.after(500)
-    return CONTINUE
-```
-
-`tick.mark(tag)` keeps the latest snapshot per tag outside the buffer, and the next flush writes
-it next to the buffered recognitions. It does nothing when debug is disabled.
-
-## Task and TaskHandler
-
-A `Task` is only a schedulable identity:
-
-```text
-Task
- ├── name
- ├── handler
- └── priority
-```
-
-Its handler follows one standard signature everywhere in MaaPlus:
-
-```python
-handler(tick: Tick) -> TaskResult | TaskStep
-```
-
-There is no second low-level `(runtime, image)` handler signature. Scheduler itself creates the `Tick` and invokes `Task.handler` directly.
-
-Simple handlers can be functions:
-
-```python
-def claim_reward(tick):
-    if reward := tick.match(UI.REWARD):
-        reward.click()
-        return CONTINUE
-
-    return DONE
-```
-
-Stateful handlers can be callable objects:
-
-```python
-class ExploreHandler:
-    def __init__(self) -> None:
-        self.killed = 0
-
-    def __call__(self, tick):
-        if result := tick.match(ExploreUI.BATTLE_RESULT):
-            result.click()
-            self.killed += 1
-            return CONTINUE
-
-        if self.killed >= 10:
-            return DONE
-
-        return YIELD
-```
-
-The same handler object survives multiple ticks and scheduler preemption. Use `tick.context.state`
-for state that must reset at the start of each scheduled execution.
-
-Scheduled executions now expose a fresh `tick.context` with a mutable `state` dictionary and attempt
-number. Periodic runs do not reuse the previous execution context:
-
-```python
-def collect(tick):
-    state = tick.context.state
-    state["seen"] = state.get("seen", 0) + 1
-    return DONE if state["seen"] >= 3 else CONTINUE
-
-app.task("collect", collect, timeout=60_000, retries=2, retry_delay=500)
-```
-
-Task failures are isolated from independent work. Inspect `handle.failure`, `handle.status`, and
-`handle.last_execution`, or restart with fresh execution state using `handle.resume()`. Timeouts
-count time owning the UI.
-
-Use `app.run(raise_on_failure=True)` to raise `TaskFailedError` after the scheduler loop returns
-when terminal failures remain. Use `max_duration=5_000` to bound recurring or idle-watch tests.
-
-Periodic tasks pause after a terminal failure by default. Opt into continued periodic attempts only
-when the task is safe to repeat:
-
-```python
-app.task("heartbeat", heartbeat, continue_recurring=True).every(60_000)
-```
-
-## Tick
-
-Each handler invocation receives one `Tick`:
-
-```text
-fresh screenshot
-      ↓
-     Tick
-      ↓
-TaskHandler
-      ↓
- TaskResult
-```
-
-Every `tick.match(...)` during that invocation uses the same screenshot automatically:
-
-```python
-if tick.match(UI.A):
-    ...
-
-if tick.match(UI.B):
-    ...
-```
-
-You do not need to pass `runtime` and `image` through application code.
-
-Every Tick has an execution context; `tick.state` is a shortcut for its state. Repeated matches of
-the same locator reuse that Tick's result.
-
-Actions do not replace the current tick image. After a click or swipe, return from the handler and observe the resulting UI from a fresh screenshot on a later tick.
-
-`Tick` exposes direct actions when needed:
-
-```python
-tick.click((500, 300), duration=100)
-
-tick.swipe(
-    [(200, 800), (220, 650), (260, 500), (300, 350)],
-    duration=400,
-)
-```
-
-Recognition results still support action sugar:
-
-```python
-if button := tick.match(UI.BUTTON):
-    button.click()
-```
-
-Read OCR text with `result.text` or inspect `result.best`, `score`, `boxes`, and `texts`.
-
-Click and swipe options describe the physical input only (`duration`, the point `resolver`, the
-path `interpolation`). To wait for the UI to react, return `CONTINUE.after(...)` instead of
-sleeping inside the action.
-
-### Matching several locators
-
-`tick.match_any()` returns the first locator that hits together with its result, trying them in
-order and stopping at the first hit. `tick.match_all()` returns every result only when all of
-them hit, stopping at the first miss. Both return `None` otherwise and reuse the tick's cache:
-
-```python
-def dismiss(tick):
-    if found := tick.match_any(UI.CLOSE, UI.SKIP, UI.CONFIRM):
-        locator, result = found
-        result.click()
-        return CONTINUE.after(300)
-
-    if results := tick.match_all(UI.LOBBY_TITLE, UI.START):
-        results[-1].click()          # START, known to be on the lobby screen
-        return CONTINUE.after(500)
-
-    return CONTINUE
-```
-
-### Action cooldown and backoff
-
-`tick.cooldown(key, delay)` answers "may this action run now?" and starts the wait when it says
-yes. Use it to avoid tapping the same control on every tick while the game is still responding:
-
-```python
-def confirm(tick):
-    if button := tick.match(UI.CONFIRM):
-        if tick.cooldown(UI.CONFIRM, (400, 800, 1_500)):
-            button.click()
-        return CONTINUE.after(100)
-    return DONE
-```
-
-A single delay such as `500`, a `timedelta`, or `timing.random(400, 600)` gives a fixed cooldown.
-A sequence gives stepped backoff: the first tap is immediate, the next waits 400 ms, then 800 ms,
-then 1 500 ms for every tap after that. When the key is a locator, a miss in `tick.match()`
-resets it, so the sequence starts over the next time the element appears. Any other hashable key
-works too; clear it yourself with `tick.reset_cooldown(key)`.
-
-Cooldowns are measured on the execution clock, which excludes scheduler pauses and time spent
-preempted. They are cleared when the task is preempted, the scheduler stops, or a guard returns
-`INVALIDATE`, because the screen may have changed in the meantime.
-
-### Human-like input
-
-By default every tap hits the exact center of its target for a fixed 50 ms. Pass
-`InteractionConfig.human()` to vary taps, swipes, and the gap between actions:
-
-```python
-from maaplus import App, InteractionConfig
-
-app = App.from_maa(
-    tasker=tasker,
-    controller=controller,
-    resource=resource,
-    interaction=InteractionConfig.human(),
-)
-```
-
-The preset is built from three strategies that use only the standard library, and each can be
-used on its own in a `ClickConfig`, a `SwipeConfig`, or a single call:
-
-| Strategy | Effect |
-| --- | --- |
-| `point.gaussian(sigma=0.25, padding=0.0)` | Tap points cluster around the center and never leave the box. |
-| `path.bezier(samples=20, curve=0.15, jitter=0.0)` | Swipes bow slightly to one side and ease in and out; start and end stay exact. |
-| `timing.gaussian(mean_ms, std_ms, min_ms=0, max_ms=None)` | Durations vary around a mean within fixed limits. |
-| `timing.fitts(base_ms=180, scale_ms=95, min_ms=150, max_ms=900, jitter=0.08)` | Swipe duration grows with the swipe's length. |
-
-A timing strategy normally takes no argument. One with a single required positional parameter is
-distance-aware: `swipe()` passes it the length of the path in pixels, and anything without a
-distance passes `0`. `timing.fitts()` is the built-in example, and `SwipeConfig(duration=timing.fitts())`
-makes short flicks quick and long drags slower.
-
-`action_interval` receives a distance too: how far the finger travels from where the previous
-action ended to where the next one starts. With `InteractionConfig(action_interval=timing.fitts())`
-two taps on opposite sides of the screen are spaced further apart than two taps side by side.
-
-```python
-from maaplus import path, point, timing
-
-button.click(point.gaussian(sigma=0.15), timing.gaussian(70, 15, min_ms=40))
-tick.swipe([(200, 800), (300, 350)], interpolation=path.bezier(curve=0.2, jitter=2))
-return CONTINUE.after(timing.gaussian(900, 200, min_ms=500, max_ms=1_500))
-```
-
-## TaskResult: CONTINUE, YIELD, DONE
-
-`CONTINUE`, `YIELD`, and `DONE` are short aliases for `TaskResult` values.
-
-| Result | Meaning |
-| --- | --- |
-| `CONTINUE` | This execution is unfinished and still owns the current UI. Do not preempt it. |
-| `YIELD` | This execution is unfinished, but the current UI is safe for another task to take over. |
-| `DONE` | This execution is complete and releases the UI. |
-
-A battle-oriented handler commonly looks like this:
-
-```python
-from maaplus import CONTINUE, DONE, YIELD
-
-
-def explore_handler(tick):
-    if tick.match(ExploreUI.BATTLE_RUNNING):
-        return CONTINUE
-
-    if result := tick.match(ExploreUI.BATTLE_RESULT):
-        result.click()
-        return CONTINUE
-
-    if tick.match(ExploreUI.EXPLORE_READY):
-        if explore_finished():
-            return DONE
-        return YIELD
-
-    return CONTINUE
-```
-
-The important rule is:
-
-```text
-handler invocation ends
-        !=
-safe task-switch boundary
-```
-
-Only `YIELD` explicitly makes an unfinished task preemptible.
-
-A handler can ask whether yielding would achieve anything. `tick.preemption_pending` is `True`
-when, at the start of the tick, a higher-priority task was ready or a pause or stop had been
-requested:
-
-```python
-def farm(tick):
-    if tick.match(FarmUI.LOBBY) and tick.preemption_pending:
-        return YIELD            # a safe screen, and someone is waiting
-    ...
-    return CONTINUE
-```
-
-To time a phase, use the execution clock rather than the wall clock. `tick.elapsed_ms()` excludes
-scheduler pauses and time spent preempted, so neither can make a phase look timed out:
-
-```python
-def battle(tick):
-    start = tick.state.setdefault("battle_start", tick.elapsed_ms())
-    if tick.elapsed_ms() - start >= 15_000:
-        raise RuntimeError("battle did not finish")
-    return CONTINUE
-```
-
-### Pacing the next tick
-
-`app.run(interval=...)` sets the default delay between two ticks of the same task. A handler
-overrides it for one tick with `.after()`:
-
-```python
-from datetime import timedelta
-from maaplus import CONTINUE, YIELD, timing
-
-
-def handler(tick):
-    if tick.match(UI.TAP_FAST):
-        tick.click((640, 360))
-        return CONTINUE.after(30)                      # shorter than interval: rapid tapping
-
-    if button := tick.match(UI.OPEN_CHEST):
-        button.click()
-        return CONTINUE.after(timing.random(800, 1_200))  # let the animation play
-
-    return YIELD.after(timedelta(seconds=5))           # idle check; others may take over
-```
-
-The delay replaces `interval` in either direction. `CONTINUE.after(...)` keeps ownership of the UI
-for the whole wait, while `YIELD.after(...)` lets a higher-priority task start during it. `.after()`
-returns a `TaskStep`; `DONE.after(...)` raises `ValueError` because a finished task has no next tick.
-
-## Tasks and scheduling
-
-`App.task()` returns a `TaskHandle` with fluent scheduling methods:
-
-```python
-explore = app.task(
-    "explore",
-    ExploreHandler(),
-    priority=10,
-)
-
-draw = app.task(
-    "draw",
-    DrawHandler(),
-    priority=100,
-)
-
-explore.submit()
-draw.after(30_000)
-draw.every(3_600_000)
-```
-
-`app.tasks` is a read-only mapping of names to handles in registration order. Registering a task
-name twice raises `ValueError`. `app.remove_task(name)` cancels its work and unregisters the name
-so it can be reused; it returns `False` for an unknown name. Task and guard registration also support decorators:
-
-```python
-@app.task("login", priority=10)
-def login(tick):
-    return DONE
-
-@app.guard("notice", priority=100)
-def notice(tick):
-    return False
-
-login.submit()  # login is a TaskHandle; notice is a Guard.
-```
-
-App-level scheduling durations accept integer milliseconds or `datetime.timedelta`:
-
-```python
-from datetime import timedelta
-
-draw.every(timedelta(hours=1))
-draw.after(timedelta(seconds=30))
-```
-
-The same duration format works across App timing options.
-
-You can also schedule a wall-clock datetime:
-
-```python
-draw.at(target_datetime)
-```
-
-Cancel a one-shot or recurring handle when it is no longer needed:
-
-```python
-draw.every(3_600_000)
-draw.cancel()
-```
-
-Cancellation is cooperative. If the handler is already running, its current tick finishes and
-the scheduler discards the task before taking another screenshot.
-
-Higher numeric priority wins, but a high-priority task cannot interrupt an unfinished current task until that task returns `YIELD`.
-
-The same `Task` object has at most one active execution plus one pending execution request. Repeated triggers coalesce instead of building an unbounded backlog.
-
-## Lifecycle events
-
-Pass `on_event` to `App.from_maa()` (or call `app.add_listener()`) to observe what the scheduler
-does without parsing logs:
-
-```python
-from maaplus import EventKind, SchedulerEvent
-
-
-def on_event(event: SchedulerEvent) -> None:
-    if event.kind is EventKind.TASK_PREEMPTED:
-        print(f"{event.task_name} was preempted by {event.by_task}")
-    elif event.kind is EventKind.GUARD_ABORTED:
-        print(f"{event.guard_name} aborted {event.task_name}: {event.reason}")
-
-
-app = App.from_maa(tasker=tasker, controller=controller, resource=resource, on_event=on_event)
-```
-
-| Kind | When | Extra fields |
-| --- | --- | --- |
-| `TASK_STARTED` | A fresh execution takes the UI. | |
-| `TASK_RESUMED` | A preempted execution takes the UI back. | |
-| `TASK_PREEMPTED` | A higher-priority task takes over at a `YIELD`. | `by_task` |
-| `TASK_COMPLETED` | The handler returned `DONE`. | |
-| `TASK_FAILED` | The task failed for good; a retried attempt emits nothing. | `error` |
-| `TASK_CANCELLED` | Queued, scheduled, or running work was cancelled. | |
-| `GUARD_HANDLED` | A guard handled the tick. | `guard_name` |
-| `GUARD_ABORTED` | A guard aborted the task. | `guard_name`, `reason`, `error` |
-
-Every event has `kind`, `occurred_at`, `task_name`, `priority`, and `instance` (the managed
-instance name, when there is one). Guard events during idle watch have no `task_name`.
-
-Listeners run outside the scheduler lock, so they may read `app.tasks[name].status` and similar
-state. They run on the scheduler's thread, so keep them quick. An exception raised by a listener
-is logged and does not affect the run.
-
-## Context navigation
-
-Tasks often need different UI contexts. For example, an exploration task may require the explore screen while a timed draw task requires the summon screen.
-
-Use `GraphNavigator` for a declarative scene map:
-
-```python
-from enum import Enum, auto
-from maaplus import GraphNavigator
-
+from dataclasses import replace
+
+
+# 1. 定义 UI（直接使用 MaaFramework 原生参数）
+class GameUI(UI):
+    YARD = JTemplateMatch(template=["nav/yard.png"])
+    BATTLE_MAP = JTemplateMatch(template=["nav/battle_map.png"])
+    BTN_TO_MAP = JTemplateMatch(template=["nav/btn_map.png"])
+    BTN_BACK = JTemplateMatch(template=["common/back.png"])
+    POPUP_DISCONNECT = JTemplateMatch(template=["common/disconnect.png"])
+    POPUP_CONFIRM = JTemplateMatch(template=["common/confirm.png"])
+    FIGHT_BTN = JOCR(expected=["挑战"])
+    REWARD = JTemplateMatch(template=["common/reward.png"])
+    IN_BATTLE = JTemplateMatch(template=["common/auto_battle.png"])
+
+
+# 2. 定义场景导航图（带跳转冷却，防止动画期间连点）
 class Scene(Enum):
-    HOME = auto()
-    EXPLORE = auto()
-    DRAW = auto()
-
-nav = GraphNavigator[Scene](action_cooldown=1_500)
-nav.scene(Scene.HOME, HomeUI.MARKER)
-nav.scene(Scene.EXPLORE, ExploreUI.MARKER)
-nav.scene(Scene.DRAW, DrawUI.MARKER)
-nav.link(Scene.HOME, Scene.EXPLORE, HomeUI.EXPLORE)
-nav.link(Scene.HOME, Scene.DRAW, HomeUI.DRAW)
-nav.link(Scene.EXPLORE, Scene.HOME, CommonUI.BACK)
-nav.link(Scene.DRAW, Scene.HOME, CommonUI.BACK)
-# Pass navigator=nav to App.from_maa().
-```
-
-It detects the current scene on each navigation tick and takes one step along a shortest path.
-
-Set `action_cooldown` to at least the length of your slowest scene transition. While a transition
-plays, the source scene usually still matches; without a cooldown the navigator taps the link
-again on every tick and can tap straight through the next screen. With one, it taps once and then
-only watches until the scene changes or the cooldown passes. The default is `0` (no cooldown).
-
-### Custom navigator
-
-For custom navigation decisions, implement the existing protocol yourself:
-
-```python
-from enum import Enum, auto
-
-from maaplus import Tick
+    YARD = auto()
+    BATTLE_MAP = auto()
 
 
-class Scene(Enum):
-    HOME = auto()
-    EXPLORE = auto()
-    DRAW = auto()
+nav = (
+    GraphNavigator(action_cooldown=1200)
+    .scene(Scene.YARD, GameUI.YARD)
+    .scene(Scene.BATTLE_MAP, GameUI.BATTLE_MAP)
+    .link(Scene.YARD, Scene.BATTLE_MAP, GameUI.BTN_TO_MAP)
+    .link(Scene.BATTLE_MAP, Scene.YARD, GameUI.BTN_BACK)
+)
 
+# 3. 拟人化交互配置（含 Fitts 定律：滑动时长与点击间隔随屏幕距离自适应）
+human = replace(
+    InteractionConfig.human(),
+    swipe=SwipeConfig(
+        duration=timing.fitts(base_ms=180, scale_ms=95, min_ms=160, max_ms=850),
+        interpolation=path.bezier(samples=24, curve=0.12, jitter=1.5),
+    ),
+    action_interval=timing.fitts(base_ms=90, scale_ms=60, min_ms=70, max_ms=320),
+)
 
-class GameNavigator:
-    def ensure(self, target: Scene, tick: Tick) -> bool:
-        if target is Scene.EXPLORE and tick.match(ExploreUI.MARKER):
-            return True
-
-        if target is Scene.DRAW and tick.match(DrawUI.MARKER):
-            return True
-
-        if tick.match(ExploreUI.MARKER):
-            if back := tick.match(ExploreUI.BACK):
-                back.click()
-            return False
-
-        if tick.match(DrawUI.MARKER):
-            if back := tick.match(DrawUI.BACK):
-                back.click()
-            return False
-
-        if tick.match(HomeUI.MARKER):
-            if target is Scene.EXPLORE:
-                if button := tick.match(HomeUI.EXPLORE):
-                    button.click()
-                return False
-
-            if target is Scene.DRAW:
-                if button := tick.match(HomeUI.DRAW):
-                    button.click()
-                return False
-
-        return False
-```
-
-`ensure()` returns `True` only when the current tick snapshot already satisfies the target. If navigation performs an action, return `False` and let the next tick observe the result.
-
-Give the navigator to `App` and declare contexts on tasks:
-
-```python
+# 4. 装配 App（支持失败时自动落盘去重截图 + 生命周期事件订阅）
 app = App.from_maa(
     tasker=tasker,
     controller=controller,
     resource=resource,
-    navigator=GameNavigator(),
+    navigator=nav,
+    interaction=human,
+    debug=Debug("debug_out", save="on_failure", buffer=40, dedupe=True),
+    on_event=lambda ev: print(f"[{ev.instance}] {ev.kind.name} task={ev.task_name}"),
 )
 
-explore = app.task(
-    "explore",
-    ExploreHandler(),
-    context=Scene.EXPLORE,
-    priority=10,
-)
 
-draw = app.task(
-    "draw",
-    DrawHandler(),
-    context=Scene.DRAW,
-    priority=100,
-)
-
-explore.submit()
-draw.every(3_600_000)
-app.run(interval=100)
-```
-
-`App` automatically wraps the handler with context restoration. Routing runs when an execution first
-becomes active. After the navigator returns `READY`, later ticks call the task handler directly so
-the handler can own private substates such as battles and result dialogs. If a higher-priority task
-preempts it, the scheduler invalidates the route; the navigator runs again before the suspended
-handler resumes. Pausing the scheduler does not invalidate the route because no other task can take
-over the UI.
-
-A preemption can therefore look like:
-
-```text
-ExploreHandler: battle running
-        ↓
-     CONTINUE
-        ↓
-Draw task becomes ready
-        ↓
-ExploreHandler keeps running
-        ↓
-battle finishes, stable explore screen
-        ↓
-      YIELD
-        ↓
-Draw gets control
-        ↓
-Navigator: EXPLORE -> ... -> DRAW
-        ↓
-DrawHandler
-        ↓
-      DONE
-        ↓
-Explore task resumes
-        ↓
-Navigator: DRAW -> ... -> EXPLORE
-        ↓
-original ExploreHandler continues
-```
-
-The suspended handler object keeps its Python state. The navigator restores the external UI context
-before that handler is called again after preemption. The navigator does not need to recognize every
-internal state owned by the handler.
-
-A safe handoff point does not have to be one universal home screen. It only needs to be a state from which the navigator can safely take control.
-
-## State ownership
-
-Different kinds of state have different owners:
-
-```text
-Business progress
-    -> TaskHandler object
-
-Current UI scene
-    -> Navigator recognition when a task activates or resumes; handler-owned state between activations
-
-Safe handoff permission
-    -> TaskResult.YIELD / DONE
-
-Current / ready / suspended execution
-    -> Scheduler
-```
-
-MaaPlus deliberately does not add a global game-state manager.
-
-Recurring tasks reuse the same handler object. If a field represents execution-local state, reset it before returning `DONE` so the next recurring execution starts cleanly.
-
-## Recommended project layout
-
-For a small application:
-
-```text
-my_project/
-├── app.py
-├── ui.py
-├── navigation.py
-├── handlers.py
-└── resource/
-```
-
-As the project grows:
-
-```text
-my_project/
-├── ui/
-├── navigation/
-├── handlers/
-├── tasks/
-├── config/
-└── bootstrap.py
-```
-
-Keep the boundaries simple:
-
-- UI definitions describe recognition only.
-- Navigator handles context movement only.
-- Task handlers own business decisions and task-local state.
-- Task registration owns priorities and trigger policy.
-- Scheduler stays unaware of application scenes.
-
-## Advanced API
-
-The high-level API is a facade over a small core, not a second execution engine.
-
-Conceptually:
-
-```text
-App.task(handler, context, priority)
-              ↓
-     optional routing wrapper
-              ↓
-             Task
-              ↓
-          Scheduler
-              ↓
-       fresh screenshot
-              ↓
-             Tick
-              ↓
-       Task.handler(tick)
-              ↓
-          TaskResult
-              ↓
-           Runtime
-              ↓
-        MaaFramework
-```
-
-### Task
-
-The core task model is directly usable:
-
-```python
-from maaplus import DONE, Scheduler, Task
+# 5. 注册 Guard（支持按任务作用域过滤 + 结构化中止负载）
+@app.guard("disconnect", priority=100)
+def guard_disconnect(tick: Tick):
+    if tick.match(GameUI.POPUP_DISCONNECT):
+        tick.mark("disconnect")
+        return GuardResult.abort("disconnected", data={"action": "relogin"})
+    return GuardResult.IGNORE
 
 
-task = Task(
-    "direct",
-    lambda tick: DONE,
-    priority=10,
-)
-
-scheduler.submit(task)
-scheduler.run()
-```
-
-There is no separate task-handler protocol for advanced use. Direct `Task` construction and `App.task()` use the same `handler(tick)` contract.
-
-### Runtime
-
-`Runtime` is a thin synchronous facade over MaaFramework. It exposes screenshot, recognition, click, swipe, and stop primitives. It does not own screenshot caching, application scenes, handler state, or scheduling decisions.
-
-Before every screenshot it calls the tasker's `clear_cache()`. MaaFramework keeps each recognition
-queryable until told otherwise, and that history would otherwise grow for as long as the process
-runs.
-
-A lost device connection can be repaired without restarting the app. Set a hook that is called
-once when a screenshot fails; return `True` after repairing to retry the capture once, or `False`
-to let the failure propagate:
-
-```python
-def reconnect(runtime, error):
-    controller = AdbController(...)          # build and connect a fresh controller
-    if not controller.post_connection().wait().succeeded:
-        return False
-    runtime.replace_controller(controller)   # rebinds it to the tasker
-    return True
-
-
-app = App.from_maa(
-    tasker=tasker, controller=controller, resource=resource, on_screencap_error=reconnect,
-)
-```
-
-### Scheduler
-
-Scheduler owns ready work, timed and recurring triggers, priority selection, safe-point cooperative preemption, the suspended stack, coalescing, and pause/resume/stop lifecycle. It does not understand application scenes.
-
-### RoutedTaskHandler
-
-`RoutedTaskHandler` and `routed()` remain available for explicit composition:
-
-```python
-from maaplus import Task, routed
-
-
-handler = routed(
-    DrawHandler(),
-    target=Scene.DRAW,
-    navigator=navigator,
-)
-
-task = Task("draw", handler, priority=100)
-```
-
-Normal `App.task(..., context=...)` usage performs this wiring automatically. The route is checked on
-activation and after preemption, then skipped while the task retains UI ownership.
-
-Navigation can return `NavigationState.READY`, `WAITING`, or `FAILED`. Routed tasks enforce a
-navigation step limit and timeout, so a loading or unknown screen cannot silently hold higher-
-priority work forever.
-
-`App.task(..., context=...)` accepts `navigation_max_steps`, `navigation_timeout`, and
-`yield_on_wait`. Waiting keeps UI ownership by default; `yield_on_wait=True` explicitly permits a
-safe navigation task to yield while its context is loading.
-
-## Global guards
-
-Use a global guard for UI conditions that may appear over any task, such as notification dialogs or
-connection prompts. Guards run after one screenshot is captured and before context routing or the
-task handler, so they can handle a popup even while the current task returns `CONTINUE`:
-
-```python
-from maa.pipeline import JOCR
-from maaplus import GuardResult, Tick
-
-
-def notice_guard(tick: Tick):
-    if notice := tick.match(JOCR(expected=["知道了", "关闭"])):
-        notice.click()
+@app.guard("generic_confirm", priority=30, exclude_tasks=("shop",))
+def guard_confirm(tick: Tick):
+    if btn := tick.match(GameUI.POPUP_CONFIRM):
+        btn.click()
         return GuardResult.HANDLED
     return GuardResult.IGNORE
 
 
-app.guard("notice", notice_guard, priority=100)
+# 6. 注册业务任务（绑定目标场景 context=Scene.BATTLE_MAP）
+@app.task("farm", context=Scene.BATTLE_MAP, priority=1, timeout=timedelta(minutes=30))
+def farm_handler(tick: Tick):
+    done = tick.state.setdefault("rounds", 0)
+
+    # 战斗与结算：绝不让出，按状态动态调节下一帧间隔
+    if hit := tick.match_any(GameUI.REWARD, GameUI.IN_BATTLE):
+        loc, res = hit
+        if loc is GameUI.IN_BATTLE:
+            started = tick.state.setdefault("battle_start", tick.elapsed_ms())
+            if tick.elapsed_ms() - started > 120_000:
+                raise TimeoutError("战斗超时")
+            return CONTINUE.after(1200)
+        tick.state.pop("battle_start", None)
+        if tick.cooldown(loc, (250, 500, 1000)):
+            tick.mark("last_input", label="reward")
+            res.click()
+            tick.state["rounds"] = done + 1
+        return CONTINUE.after(250)
+
+    # 回合安全边界：检查完成或高优抢占
+    if done >= 5:
+        return DONE
+    if tick.preemption_pending:
+        return YIELD
+
+    if btn := tick.match(GameUI.FIGHT_BTN):
+        if tick.cooldown(btn_key := GameUI.FIGHT_BTN, (400, 800)):
+            btn.click()
+        return CONTINUE.after(400)
+
+    return CONTINUE.after(500)
+
+
+# 7. 提交并运行
+app.tasks["farm"].submit()
+app.run(interval=300)
 ```
 
-A guard applies to every task by default. Limit it with `tasks` or skip it with `exclude_tasks`
-(give at most one). A guard limited by `tasks` does not run during idle watch, and an empty
-`tasks` matches no task at all:
+---
 
-```python
-app.guard("stamina", stamina_guard, tasks=["explore", "raid"])
-app.guard("notice", notice_guard, priority=100, exclude_tasks=["login"])
-```
+## 5. 核心机制速查
 
-`HANDLED` skips the current task handler and takes a fresh screenshot on the next tick. Return
-`INVALIDATE` when recovery changes the scene and routing must run again. Return `ABORT` for a fatal
-condition: it fails the current task without retrying it, and does not stop the app or other tasks.
-To say why, return `GuardResult.abort("stamina_empty", data={"policy": "skip"})` instead; the
-reason and data are available as `handle.failure.error.reason` and `.data`.
-Guards run in descending priority order and stop after the first non-`IGNORE` result. A
-guard that handles too many consecutive ticks raises `GuardLoopError` by default; configure
-`max_consecutive=None` only when repeated handling is intentional.
+### 5.1 识别与单帧缓存（`Tick`）
+- `tick.match(locator)`：同一帧内按 locator 身份缓存结果，多次调用不会重复识别；传入 `fresh=True` 可强制重跑。
+- `tick.match_any(a, b, c)`：按顺序短路匹配，返回第一个命中的 `(locator, MatchResult)` 或 `None`。
+- `tick.match_all(a, b)`：全部命中时返回 `tuple[MatchResult, ...]`，否则短路返回 `None`。
+- `MatchResult` 可直接作为布尔值判断（`if res := tick.match(...): res.click()`）。
 
-Enable `app.watch_idle(interval)` to keep checking guards between tasks. No task is running during
-an idle pass, so `ABORT` and guard errors there do not stop anything: the latest one is kept in
-`app.scheduler.idle_error` until an idle pass succeeds. Call `app.stop()` from the guard when a
-condition should end the run.
+### 5.2 冷却、状态与执行时钟
+- `tick.state`：每次任务执行独享的 `dict`，任务重试或重新启动时自动清空。
+- `tick.cooldown(key, delay)`：支持固定间隔（如 `500`）或阶梯退避（如 `(300, 600, 1200)`）。**如果把 `locator` 本身作为 `key`，该元素某帧未命中时冷却会自动重置**，非常适合“点击后防连点、消失后再出现立即响应”。
+- `tick.elapsed_ms()`：当前任务的**纯执行毫秒数**，自动扣除调度器暂停和被高优任务抢占的时间，用来判断阶段超时不会误杀。
+- `tick.preemption_pending`：布尔值，当有更高优先级任务就绪（含截屏期间刚到期的定时任务）或外部请求暂停/停止时为 `True`。
 
-## Architecture
+### 5.3 守卫（`Guard`）
+- **优先级**：数值越大越先执行。
+- **频率控制**：`cadence` 限制评估频率（如每 500ms 查一次），`cooldown` 限制触发后的冷却时间，`max_consecutive` 防止死循环（连续命中超限抛 `GuardLoopError`，不会触发任务重试）。
+- **作用域**：
+  - `tasks=("explore", "soul")`：仅在这些任务运行期间生效（`watch_idle` 空闲巡检时不生效；传空集合 `tasks=()` 表示不匹配任何任务）。
+  - `exclude_tasks=("raid", "foster")`：跳过这些任务（其余任务及空闲巡检均生效）。
+  - `tasks` 与 `exclude_tasks` 不可同时指定。
+- **结构化中止**：返回 `GuardResult.abort("stamina_empty", data={"policy": "skip"})` 会抛出 `GuardAbortError`，其 `.reason` 和 `.data` 可直接从 `app.failures` 中读取，无需靠自定义异常绕开框架。
 
-```text
-                    Application
-                        │
-                App / TaskHandle
-                        │
-                       Task
-                   /          \
-                  /            \
-             priority        handler
-                                │
-                  optional context routing
-                                │
-                              Tick
-                                │
-                  CONTINUE / YIELD / DONE
-                                │
-                            Scheduler
-                                │
-                             Runtime
-                                │
-                          MaaFramework
-```
+### 5.4 无状态场景导航（`GraphNavigator`）
+- 只需声明“如何识别每个场景（`.scene()`）”和“相邻场景怎么跳（`.link()`）”，框架内部自动做 BFS 最短路径导航，每帧只执行一步。
+- 到达目标后 `execution.route_ready` 变为 `True`，后续帧直接交给业务 `handler`（允许任务自由进入战斗、结算等私有子状态）；一旦任务被抢占或 Guard 返回 `GuardResult.INVALIDATE`，`route_ready` 自动清零，恢复时重新导航回目标场景。
+- 设置 `GraphNavigator(action_cooldown=1000)` 可防止切屏动画期间重复点击同一跳转按钮；冷却按 `(source_scene, action)` 隔离，多级页面共用同一个“返回”按钮互不干扰。
 
-The core rule remains: remove application boilerplate without rebuilding MaaFramework itself.
+### 5.5 拟人化与截屏容错
+- `InteractionConfig.human()`：开箱即用的拟人预设（高斯落点分布、正态按压时长、贝塞尔滑动轨迹）。
+- `timing.fitts(...)`：距离感知计时器。`Runtime.swipe()` 自动传入滑动路径长度；`Runtime.click()` / `swipe()` 的 `action_interval` 自动传入“上一次动作终点 → 本次动作起点”的屏幕距离。
+- `on_screencap_error(runtime, exc) -> bool`：当硬件截屏失败时触发一次，可在回调里调用 `runtime.replace_controller(fallback_controller)` 热切换并重新 `tasker.bind()`，返回 `True` 立即重试本次截屏。
+
+### 5.6 多实例、事件与调试取证
+- **多实例**：`InstanceManager` 在独立线程池中运行多个 `App`，支持 `start / pause / resume / stop / remove` 与 `snapshot()` 健康快照。
+- **日志上下文**：所有 MaaPlus logger 自动通过 `InstanceLogFilter` 写入 `record.instance`（当前实例名或 `"-"`），也可通过 `current_instance()` 读取，多开日志分流无需额外黑魔法。
+- **生命周期事件**：通过 `App(..., on_event=...)` 或 `app.add_listener(cb)` 订阅强类型 `SchedulerEvent`（`TASK_STARTED` / `TASK_RESUMED` / `TASK_PREEMPTED` / `TASK_COMPLETED` / `TASK_FAILED` / `TASK_CANCELLED` / `GUARD_HANDLED` / `GUARD_ABORTED`）。回调在调度锁之外执行，可安全读取状态且异常不会中断主循环。
+- **失败取证**：`Debug(output_dir, save="on_failure", buffer=50, dedupe=True)` 在内存中保留最近 N 帧（默认自动跳过静态重复帧），配合 `tick.mark("last_hit")` 保留关键锚点帧，任务永久失败时自动 `flush()` 落盘。
+
+---
+
+## 6. 给 AI 编码助手的硬性规则（必读）
+
+如果你是正在基于 MaaPlus 生成或修改代码的 AI，请严格遵守以下约束：
+
+| 类别 | 正确做法（DO） | 禁止做法（DON'T） |
+| :--- | :--- | :--- |
+| **控制流** | 每次 `handler(tick)` 只做 1 步决策并立即返回 `CONTINUE / YIELD / DONE` | 在 `handler` 里写 `while True:` 循环或 `time.sleep()` 死等 |
+| **时间单位** | 所有整数时间参数均为**毫秒（ms）**，或传 `datetime.timedelta` | 把秒当成浮点数传给 `interval` / `after` / `cooldown`（如 `after(0.5)` 会报错） |
+| **滑动签名** | `tick.swipe([(x1, y1), (x2, y2)])`（传入单个点序列） | 传两个位置参数 `tick.swipe((x1, y1), (x2, y2))` |
+| **抢占让出** | 仅在安全边界写 `if tick.preemption_pending: return YIELD` | 战斗中返回 `YIELD`，或自己用全局变量/ContextVar 传抢占信号 |
+| **阶段计时** | 使用 `tick.elapsed_ms()` 记录起点并计算差值 | 使用 `time.monotonic()` 或 `time.time()`（会被暂停和抢占污染） |
+| **守卫作用域** | 使用 `@app.guard(..., tasks=(...))` 或 `exclude_tasks=(...)` | 在 Guard 函数里手写大段 `if tick.context.task_name in ...` 白黑名单 |
+| **终止信号** | 返回 `GuardResult.abort("reason", data=...)` | 在 Guard 里抛自定义异常绕开 `GuardAbortError` |
+| **原生缓存** | 信任 `Runtime.screenshot()` 已自动调用 `tasker.clear_cache()` | 为了清缓存或做截屏降级去覆写 `Runtime.screenshot()`（改用 `on_screencap_error`） |
+| **属性与哈希** | `app.failures` 是属性（tuple），不是方法；MaaFramework Locator 含 `list` 字段不可哈希，勿直接当 `dict` key | 写成 `app.failures()` 或 `{GameUI.BTN: ...}` |
+
+---
+
+## 7. 架构边界（什么时候不该改 MaaPlus）
+
+MaaPlus 刻意保持小巧。以下需求属于**应用层**而非框架核心，请在业务项目中实现：
+- 多账号排班队列、设备租约、游戏停服维护探测；
+- Web 控制台、前端面板、消息推送（通过 `on_event` 与 `InstanceLogFilter` 接入）；
+- 特定游戏专属的复杂图色/OCR 启发式算法（直接注册为 MaaFramework CustomRecognition 或写在业务模块中）。
