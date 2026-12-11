@@ -150,6 +150,18 @@ directories, and exposes lifecycle state and health through `fleet.instances` or
 `fleet.snapshot(name)` (`health`, `failed_tasks`, and `current_task`). It uses a bounded thread
 executor in the current release.
 
+Every MaaPlus log record carries `record.instance`: the name of the managed instance whose thread
+produced it, or `"-"` outside `InstanceManager`. Put it in a format string to tell devices apart:
+
+```python
+import logging
+
+logging.basicConfig(format="%(asctime)s [%(instance)s] %(name)s: %(message)s")
+```
+
+That format works for MaaPlus loggers. To stamp records from your own loggers as well, add
+`InstanceLogFilter()` to the handler. `current_instance()` returns the same name, or `None`.
+
 ## Bounding-box debugging
 
 Debug images are opt-in. Install the small image extra and pass a `Debug` sink while creating the
@@ -413,6 +425,10 @@ distance-aware: `swipe()` passes it the length of the path in pixels, and anythi
 distance passes `0`. `timing.fitts()` is the built-in example, and `SwipeConfig(duration=timing.fitts())`
 makes short flicks quick and long drags slower.
 
+`action_interval` receives a distance too: how far the finger travels from where the previous
+action ended to where the next one starts. With `InteractionConfig(action_interval=timing.fitts())`
+two taps on opposite sides of the screen are spaced further apart than two taps side by side.
+
 ```python
 from maaplus import path, point, timing
 
@@ -580,6 +596,43 @@ the scheduler discards the task before taking another screenshot.
 Higher numeric priority wins, but a high-priority task cannot interrupt an unfinished current task until that task returns `YIELD`.
 
 The same `Task` object has at most one active execution plus one pending execution request. Repeated triggers coalesce instead of building an unbounded backlog.
+
+## Lifecycle events
+
+Pass `on_event` to `App.from_maa()` (or call `app.add_listener()`) to observe what the scheduler
+does without parsing logs:
+
+```python
+from maaplus import EventKind, SchedulerEvent
+
+
+def on_event(event: SchedulerEvent) -> None:
+    if event.kind is EventKind.TASK_PREEMPTED:
+        print(f"{event.task_name} was preempted by {event.by_task}")
+    elif event.kind is EventKind.GUARD_ABORTED:
+        print(f"{event.guard_name} aborted {event.task_name}: {event.reason}")
+
+
+app = App.from_maa(tasker=tasker, controller=controller, resource=resource, on_event=on_event)
+```
+
+| Kind | When | Extra fields |
+| --- | --- | --- |
+| `TASK_STARTED` | A fresh execution takes the UI. | |
+| `TASK_RESUMED` | A preempted execution takes the UI back. | |
+| `TASK_PREEMPTED` | A higher-priority task takes over at a `YIELD`. | `by_task` |
+| `TASK_COMPLETED` | The handler returned `DONE`. | |
+| `TASK_FAILED` | The task failed for good; a retried attempt emits nothing. | `error` |
+| `TASK_CANCELLED` | Queued, scheduled, or running work was cancelled. | |
+| `GUARD_HANDLED` | A guard handled the tick. | `guard_name` |
+| `GUARD_ABORTED` | A guard aborted the task. | `guard_name`, `reason`, `error` |
+
+Every event has `kind`, `occurred_at`, `task_name`, `priority`, and `instance` (the managed
+instance name, when there is one). Guard events during idle watch have no `task_name`.
+
+Listeners run outside the scheduler lock, so they may read `app.tasks[name].status` and similar
+state. They run on the scheduler's thread, so keep them quick. An exception raised by a listener
+is logged and does not affect the run.
 
 ## Context navigation
 

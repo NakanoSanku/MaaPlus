@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import logging
 import re
 from collections import deque
 from datetime import datetime, timezone
@@ -15,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from .geometry import Rect
+from .log import get_logger
 
 if TYPE_CHECKING:
     import numpy
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from .locator import Locator
     from .runtime import MatchResult
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 _GREEN = (64, 224, 128)
 _BLUE = (80, 168, 255)
 _RED = (255, 96, 96)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import re
 from collections.abc import Callable, Iterable, Mapping
 from datetime import timedelta
@@ -17,9 +16,10 @@ from typing import Any, TypeAlias
 import weakref
 
 from .app import App
+from .log import _current_instance, get_logger
 from .timing import milliseconds
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 AppFactory: TypeAlias = Callable[["InstanceConfig"], App[Any]]
 # Before Python 3.11 the futures timeout is not the builtin TimeoutError.
 _TIMEOUTS = (TimeoutError, _FutureTimeoutError)
@@ -395,6 +395,14 @@ class InstanceManager:
         self.close()
 
     def _run(self, item: _ManagedInstance, interval: int) -> None:
+        # Pool threads are reused, so the instance name is always reset afterwards.
+        token = _current_instance.set(item.config.name)
+        try:
+            self._run_instance(item, interval)
+        finally:
+            _current_instance.reset(token)
+
+    def _run_instance(self, item: _ManagedInstance, interval: int) -> None:
         with item.lock:
             item.worker_ident = get_ident()
         try:
@@ -508,9 +516,16 @@ class InstanceManager:
         self, item: _ManagedInstance, operation: str, invoke: Callable[[], None],
         request: Future[None],
     ) -> None:
+        def scoped() -> None:
+            token = _current_instance.set(item.config.name)
+            try:
+                invoke()
+            finally:
+                _current_instance.reset(token)
+
         try:
             Thread(
-                target=invoke,
+                target=scoped,
                 name=f"{self._thread_name_prefix}-{operation}-{item.config.name}",
                 daemon=True,
             ).start()

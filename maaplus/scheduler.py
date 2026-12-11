@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable
-import logging
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from heapq import heapify, heappop, heappush
@@ -11,8 +10,10 @@ from time import monotonic
 from typing import Any
 
 from .debug import Debug
+from .events import EventKind, EventListener, SchedulerEvent
 from .guard import Guard, GuardAbort, GuardAbortError, GuardLoopError, GuardResult
 from .interaction import InteractionConfig
+from .log import current_instance, get_logger
 from .runtime import Runtime
 from .task import (
     ExecutionContext,
@@ -26,7 +27,7 @@ from .task import (
 )
 from .tick import Tick
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 _IDLE_WATCH = object()
 
 
@@ -72,6 +73,8 @@ class Scheduler:
         "_idle_error",
         "_idle_error_signature",
         "_forgotten",
+        "_listeners",
+        "_events",
     )
 
     def __init__(
@@ -79,6 +82,7 @@ class Scheduler:
         runtime: Runtime,
         *,
         guards: Iterable[Guard] | None = None,
+        on_event: EventListener | None = None,
     ) -> None:
         self.runtime = runtime
         self._condition = Condition()
@@ -107,6 +111,10 @@ class Scheduler:
         self._idle_error: Exception | None = None
         self._idle_error_signature: tuple[type[Exception], str] | None = None
         self._forgotten: set[Task] = set()
+        self._listeners: list[EventListener] = []
+        self._events: list[SchedulerEvent] = []
+        if on_event is not None:
+            self.add_listener(on_event)
         for guard in guards or ():
             self.add_guard(guard)
 
@@ -121,6 +129,7 @@ class Scheduler:
         interaction: InteractionConfig | None = None,
         debug: Debug | None = None,
         guards: Iterable[Guard] | None = None,
+        on_event: EventListener | None = None,
     ) -> Scheduler:
         if bind and not tasker.bind(resource, controller):
             raise RuntimeError("Failed to bind MaaFramework resource/controller to tasker")
@@ -137,7 +146,67 @@ class Scheduler:
                 debug=debug,
             ),
             guards=guards,
+            on_event=on_event,
         )
+
+    def add_listener(self, callback: EventListener) -> EventListener:
+        """Call ``callback`` with every ``SchedulerEvent`` from now on.
+
+        Listeners run outside the scheduler lock, on the thread that produced the event, so
+        they may read scheduler state. An exception raised by a listener is logged and dropped.
+        """
+        if not callable(callback):
+            raise TypeError("event listener must be callable")
+        with self._condition:
+            if callback not in self._listeners:
+                self._listeners.append(callback)
+        return callback
+
+    def remove_listener(self, callback: EventListener) -> bool:
+        """Stop calling ``callback`` and return whether it was registered."""
+        with self._condition:
+            try:
+                self._listeners.remove(callback)
+            except ValueError:
+                return False
+        return True
+
+    def _queue_event_locked(
+        self, kind: EventKind, task: Task | None = None, **fields: Any,
+    ) -> None:
+        """Record an event while holding the lock; ``_dispatch_events()`` delivers it."""
+        if not self._listeners:
+            return
+        if task is not None:
+            fields.setdefault("task_name", task.name)
+            fields.setdefault("priority", task.priority)
+        self._events.append(
+            SchedulerEvent(
+                kind=kind, occurred_at=datetime.now(timezone.utc),
+                instance=current_instance(), **fields,
+            )
+        )
+
+    def _dispatch_events(self) -> None:
+        """Deliver queued events. Must be called without holding the scheduler lock."""
+        with self._condition:
+            if not self._events:
+                return
+            events, self._events = self._events, []
+            listeners = tuple(self._listeners)
+        for event in events:
+            for listener in listeners:
+                try:
+                    listener(event)
+                except Exception:
+                    logger.warning(
+                        "event listener failed event=%s", event.kind.name, exc_info=True,
+                    )
+
+    def _emit(self, kind: EventKind, **fields: Any) -> None:
+        with self._condition:
+            self._queue_event_locked(kind, **fields)
+        self._dispatch_events()
 
     @property
     def guards(self) -> tuple[Guard, ...]:
@@ -261,46 +330,52 @@ class Scheduler:
         Returns ``True`` when the task had any active, queued, or scheduled work.
         """
         with self._condition:
-            active = self._current is task
-            active = active or any(ready_task is task for _, _, ready_task in self._ready)
-            active = active or any(suspended_task is task for suspended_task in self._suspended)
-            active = active or task in self._pending
-            active = active or any(schedule.task is task for _, _, schedule in self._scheduled)
+            active = self._cancel_locked(task)
+        self._dispatch_events()
+        return active
 
-            self._pending.discard(task)
-            self._ready = [item for item in self._ready if item[2] is not task]
-            heapify(self._ready)
-            self._scheduled = [
-                item for item in self._scheduled if item[2].task is not task
-            ]
-            heapify(self._scheduled)
-            self._suspended = [
-                suspended_task
-                for suspended_task in self._suspended
-                if suspended_task is not task
-            ]
+    def _cancel_locked(self, task: Task) -> bool:
+        active = self._current is task
+        active = active or any(ready_task is task for _, _, ready_task in self._ready)
+        active = active or any(suspended_task is task for suspended_task in self._suspended)
+        active = active or task in self._pending
+        active = active or any(schedule.task is task for _, _, schedule in self._scheduled)
 
-            if self._current is task:
-                if self._running:
-                    self._cancelled.add(task)
-                else:
-                    # A stopped scheduler keeps its current task so it can be resumed. Once
-                    # cancellation is requested outside the run loop, release that slot now.
-                    self._current = None
-                    self._current_yielded = False
-                    self._cancelled.discard(task)
+        self._pending.discard(task)
+        self._ready = [item for item in self._ready if item[2] is not task]
+        heapify(self._ready)
+        self._scheduled = [
+            item for item in self._scheduled if item[2].task is not task
+        ]
+        heapify(self._scheduled)
+        self._suspended = [
+            suspended_task
+            for suspended_task in self._suspended
+            if suspended_task is not task
+        ]
+
+        if self._current is task:
+            if self._running:
+                self._cancelled.add(task)
             else:
+                # A stopped scheduler keeps its current task so it can be resumed. Once
+                # cancellation is requested outside the run loop, release that slot now.
+                self._current = None
+                self._current_yielded = False
                 self._cancelled.discard(task)
-            if self._current is not task:
-                self._discard_execution_locked(task)
-                self._attempts.pop(task, None)
-            if active:
-                self._statuses[task] = TaskStatus.CANCELLED
-            self._recurring_intervals.pop(task, None)
-            self._condition.notify_all()
-
+        else:
+            self._cancelled.discard(task)
+        if self._current is not task:
+            self._discard_execution_locked(task)
+            self._attempts.pop(task, None)
         if active:
+            self._statuses[task] = TaskStatus.CANCELLED
             logger.info("task canceled task=%s", task.name)
+            if task not in self._cancelled:
+                # A running handler reports its cancellation after its tick finishes.
+                self._queue_event_locked(EventKind.TASK_CANCELLED, task)
+        self._recurring_intervals.pop(task, None)
+        self._condition.notify_all()
         return active
 
     def forget(self, task: Task) -> bool:
@@ -310,12 +385,13 @@ class Scheduler:
         be garbage collected. A handler that is running finishes its current tick first.
         """
         with self._condition:
-            active = self.cancel(task)
+            active = self._cancel_locked(task)
             if self._current is task:
                 # The run loop still owns this execution; it purges after the tick.
                 self._forgotten.add(task)
             else:
                 self._purge_locked(task)
+        self._dispatch_events()
         return active
 
     def _purge_locked(self, task: Task) -> None:
@@ -537,8 +613,8 @@ class Scheduler:
             checked.append(guard)
             raw_decision = guard.handler(tick)
             if isinstance(raw_decision, GuardAbort):
-                raise GuardAbortError(
-                    guard.name, reason=raw_decision.reason, data=raw_decision.data,
+                raise self._guard_abort(
+                    task_name, guard, reason=raw_decision.reason, data=raw_decision.data,
                 )
             if raw_decision is None or raw_decision is False:
                 decision = GuardResult.IGNORE
@@ -555,7 +631,7 @@ class Scheduler:
             if decision is GuardResult.IGNORE:
                 continue
             if decision is GuardResult.ABORT:
-                raise GuardAbortError(guard.name)
+                raise self._guard_abort(task_name, guard)
 
             with self._condition:
                 attempts = self._guard_streaks.get(guard, 0) + 1
@@ -573,12 +649,25 @@ class Scheduler:
             if guard.cooldown:
                 with self._condition:
                     self._guard_cooldowns[guard] = monotonic() + guard.cooldown / 1000
+            self._emit(
+                EventKind.GUARD_HANDLED, task_name=task_name, guard_name=guard.name,
+            )
             return True
 
         with self._condition:
             for guard in checked:
                 self._guard_streaks[guard] = 0
         return False
+
+    def _guard_abort(
+        self, task_name: str | None, guard: Guard, *, reason: str = "", data: Any = None,
+    ) -> GuardAbortError:
+        error = GuardAbortError(guard.name, reason=reason, data=data)
+        self._emit(
+            EventKind.GUARD_ABORTED, task_name=task_name, guard_name=guard.name,
+            reason=reason, error=error,
+        )
+        return error
 
     @staticmethod
     def _check_timeout(task: Task, execution: ExecutionContext) -> None:
@@ -632,6 +721,7 @@ class Scheduler:
             delay = 0
             while True:
                 task = self._wait_for_task(delay, deadline)
+                self._dispatch_events()
                 if task is _IDLE_WATCH:
                     self._run_idle_watch()
                     delay = 0
@@ -670,6 +760,7 @@ class Scheduler:
                         else:
                             terminal = self._handle_failure_locked(task, execution, exc)
                         self._condition.notify_all()
+                    self._dispatch_events()
                     if terminal:
                         self._flush_debug(task)
                     delay = 0
@@ -685,6 +776,7 @@ class Scheduler:
                             delay = 0
                     elif self._current is task and result is TaskResult.DONE:
                         logger.info("task completed task=%s", task.name)
+                        self._queue_event_locked(EventKind.TASK_COMPLETED, task)
                         self._current = None
                         self._current_yielded = False
                         self._discard_execution_locked(task)
@@ -710,12 +802,14 @@ class Scheduler:
                             logger.debug("task yielded task=%s", task.name)
                         delay = interval if step_delay is None else step_delay
                     self._condition.notify_all()
+                self._dispatch_events()
         finally:
             with self._condition:
                 self._running = False
                 self._paused = False
                 self._stop_requested = False
                 self._condition.notify_all()
+            self._dispatch_events()
             logger.info("scheduler stopped")
 
     def pause(self) -> None:
@@ -906,12 +1000,14 @@ class Scheduler:
                     self._current.name,
                     self._current.priority,
                 )
+                self._queue_event_locked(EventKind.TASK_RESUMED, self._current)
             else:
                 logger.info(
                     "task started task=%s priority=%d",
                     self._current.name,
                     self._current.priority,
                 )
+                self._queue_event_locked(EventKind.TASK_STARTED, self._current)
             return True
 
         if not self._current_yielded or not self._ready:
@@ -942,6 +1038,8 @@ class Scheduler:
             self._current.name,
             self._current.priority,
         )
+        self._queue_event_locked(EventKind.TASK_PREEMPTED, previous, by_task=self._current.name)
+        self._queue_event_locked(EventKind.TASK_STARTED, self._current)
         return True
 
     def _pop_next_locked(self) -> Task | None:
@@ -1019,6 +1117,7 @@ class Scheduler:
             occurred_at=datetime.now(timezone.utc),
         )
         self._statuses[task] = TaskStatus.FAILED
+        self._queue_event_locked(EventKind.TASK_FAILED, task, error=error)
         self._record_summary_locked(
             task,
             execution,
@@ -1053,6 +1152,7 @@ class Scheduler:
             self._current_yielded = False
         self._discard_execution_locked(task)
         self._pending.discard(task)
+        self._queue_event_locked(EventKind.TASK_CANCELLED, task, error=error)
         if task in self._forgotten:
             self._purge_locked(task)
             return

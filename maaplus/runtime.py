@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 import time
 from math import hypot
 from collections.abc import Sequence
@@ -12,6 +11,7 @@ from .debug import Debug
 from .geometry import PathInterpolator, Point, PointResolver, Rect
 from .interaction import InteractionConfig
 from .locator import Locator, locator_name, recognition_type
+from .log import get_logger
 from .timing import Timing, resolve as resolve_timing
 
 if TYPE_CHECKING:
@@ -19,9 +19,9 @@ if TYPE_CHECKING:
 
     from maa.define import RecognitionDetail, RecognitionResult
 
-logger = logging.getLogger(__name__)
-recognition_logger = logging.getLogger(f"{__name__}.recognition")
-controller_logger = logging.getLogger(f"{__name__}.controller")
+logger = get_logger(__name__)
+recognition_logger = get_logger(f"{__name__}.recognition")
+controller_logger = get_logger(f"{__name__}.controller")
 
 
 def _result_attribute(result: Any, name: str) -> Any:
@@ -121,7 +121,7 @@ class Runtime:
 
     __slots__ = (
         "tasker", "controller", "resource", "interaction", "debug", "on_screencap_error",
-        "_last_input_end", "_closed",
+        "_last_input_end", "_last_point", "_closed",
     )
 
     def __init__(
@@ -141,6 +141,7 @@ class Runtime:
         self.debug = debug
         self.on_screencap_error = on_screencap_error
         self._last_input_end: float | None = None
+        self._last_point: Point | None = None
         self._closed = False
 
     def screenshot(self) -> numpy.ndarray:
@@ -301,7 +302,7 @@ class Runtime:
         )
         controller_logger.debug("click point=%s duration_ms=%d", point, duration_ms)
 
-        self._wait_action_interval()
+        self._wait_action_interval(point)
 
         self._touch_down(point)
         try:
@@ -310,6 +311,7 @@ class Runtime:
             self._touch_up()
 
         self._last_input_end = time.monotonic()
+        self._last_point = point
         return True
 
     def swipe(
@@ -344,7 +346,7 @@ class Runtime:
             "swipe points=%s path=%s duration_ms=%d", raw_path, resolved_path, duration_ms,
         )
 
-        self._wait_action_interval()
+        self._wait_action_interval(resolved_path[0])
 
         self._touch_down(resolved_path[0])
         started_at = time.monotonic()
@@ -360,15 +362,24 @@ class Runtime:
             self._touch_up()
 
         self._last_input_end = time.monotonic()
+        self._last_point = resolved_path[-1]
         return True
 
-    def _wait_action_interval(self) -> None:
+    def _wait_action_interval(self, next_point: Point | None = None) -> None:
         if self._last_input_end is None:
             return
 
+        # How far the finger travels from where the last action ended, for distance-aware
+        # strategies such as ``timing.fitts()``.
+        distance = None
+        if self._last_point is not None and next_point is not None:
+            distance = hypot(
+                next_point[0] - self._last_point[0], next_point[1] - self._last_point[1],
+            )
         interval_ms = resolve_timing(
             self.interaction.action_interval,
             name="action_interval",
+            distance=distance,
         )
         remaining = interval_ms / 1000 - (time.monotonic() - self._last_input_end)
         if remaining > 0:

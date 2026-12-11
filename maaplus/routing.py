@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -10,10 +9,11 @@ from typing import Generic, Protocol, TypeVar
 
 from .task import TaskHandler, TaskResult, TaskStep
 from .locator import Locator
+from .log import get_logger
 from .tick import Tick
 
 ContextT = TypeVar("ContextT")
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class NavigationState(Enum):

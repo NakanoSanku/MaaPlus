@@ -1,6 +1,7 @@
 from . import path, point, timing
 from .app import App, TaskHandle
 from .debug import Debug
+from .events import EventKind, EventListener, SchedulerEvent
 from .guard import Guard, GuardAbort, GuardAbortError, GuardHandler, GuardLoopError, GuardResult
 from .geometry import PathInterpolator, Point, PointResolver, Rect
 from .interaction import ClickConfig, InteractionConfig, SwipeConfig
@@ -14,6 +15,7 @@ from .instances import (
     InstanceState,
 )
 from .locator import Locator, UI, locator_name
+from .log import InstanceLogFilter, current_instance
 from .routing import GraphNavigator, NavigationError, NavigationState, Navigator, RoutedTaskHandler, routed
 from .runtime import MatchResult, Runtime
 from .scheduler import Scheduler
@@ -51,12 +53,15 @@ __all__ = [
     "GuardLoopError",
     "GuardResult",
     "DONE",
+    "EventKind",
+    "EventListener",
     "ExecutionContext",
     "ExecutionSummary",
     "InteractionConfig",
     "InstanceConfig",
     "InstanceControlError",
     "InstanceHealth",
+    "InstanceLogFilter",
     "InstanceManager",
     "InstanceSnapshot",
     "InstanceState",
@@ -75,6 +80,7 @@ __all__ = [
     "RoutedTaskHandler",
     "Runtime",
     "Scheduler",
+    "SchedulerEvent",
     "SwipeConfig",
     "Task",
     "TaskFailure",
@@ -90,6 +96,7 @@ __all__ = [
     "TimingResolver",
     "YIELD",
     "__version__",
+    "current_instance",
     "path",
     "point",
     "routed",

@@ -1,22 +1,23 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping
-import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Any, Generic, TypeVar, overload
 
 from .debug import Debug
+from .events import EventListener
 from .guard import Guard, GuardHandler
 from .interaction import InteractionConfig
+from .log import get_logger
 from .routing import Navigator, routed
 from .scheduler import Scheduler
 from .task import ExecutionSummary, Task, TaskFailedError, TaskFailure, TaskHandler, TaskStatus
 from .timing import milliseconds
 
 ContextT = TypeVar("ContextT")
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,11 +89,14 @@ class App(Generic[ContextT]):
         *,
         navigator: Navigator[ContextT] | None = None,
         guards: Iterable[Guard] | None = None,
+        on_event: EventListener | None = None,
     ) -> None:
         self.scheduler = scheduler
         self.navigator = navigator
         self._closed = False
         self._tasks: dict[str, TaskHandle] = {}
+        if on_event is not None:
+            self.scheduler.add_listener(on_event)
         for guard in guards or ():
             self.scheduler.add_guard(guard)
 
@@ -108,6 +112,7 @@ class App(Generic[ContextT]):
         interaction: InteractionConfig | None = None,
         debug: Debug | None = None,
         guards: Iterable[Guard] | None = None,
+        on_event: EventListener | None = None,
     ) -> App[ContextT]:
         """Build an app from MaaFramework objects prepared by the application.
 
@@ -125,6 +130,7 @@ class App(Generic[ContextT]):
             ),
             navigator=navigator,
             guards=guards,
+            on_event=on_event,
         )
 
     @classmethod
@@ -134,9 +140,18 @@ class App(Generic[ContextT]):
         *,
         navigator: Navigator[ContextT] | None = None,
         guards: Iterable[Guard] | None = None,
+        on_event: EventListener | None = None,
     ) -> App[ContextT]:
         """Create an application around an already configured runtime."""
-        return cls(Scheduler(runtime), navigator=navigator, guards=guards)
+        return cls(Scheduler(runtime), navigator=navigator, guards=guards, on_event=on_event)
+
+    def add_listener(self, callback: EventListener) -> EventListener:
+        """Call ``callback`` with every scheduler lifecycle event; usable as a decorator."""
+        return self.scheduler.add_listener(callback)
+
+    def remove_listener(self, callback: EventListener) -> bool:
+        """Stop calling ``callback`` and return whether it was registered."""
+        return self.scheduler.remove_listener(callback)
 
     @overload
     def guard(
