@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
+from math import hypot
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -119,8 +120,8 @@ class Runtime:
     """Synchronous MaaFramework facade with configurable interaction behavior."""
 
     __slots__ = (
-        "tasker", "controller", "resource", "interaction", "debug", "_last_input_end",
-        "_closed",
+        "tasker", "controller", "resource", "interaction", "debug", "on_screencap_error",
+        "_last_input_end", "_closed",
     )
 
     def __init__(
@@ -131,17 +132,47 @@ class Runtime:
         resource: Any | None = None,
         interaction: InteractionConfig | None = None,
         debug: Debug | None = None,
+        on_screencap_error: Callable[[Runtime, Exception], bool] | None = None,
     ) -> None:
         self.tasker = tasker
         self.controller = controller
         self.resource = resource
         self.interaction = interaction or InteractionConfig()
         self.debug = debug
+        self.on_screencap_error = on_screencap_error
         self._last_input_end: float | None = None
         self._closed = False
 
     def screenshot(self) -> numpy.ndarray:
-        """Capture a fresh screenshot."""
+        """Capture a fresh screenshot.
+
+        The tasker's recognition history is cleared first: MaaFramework keeps every recognition
+        queryable until told otherwise, which grows without bound in a long-running process.
+        When the capture fails and ``on_screencap_error`` is set, the hook runs once; it may
+        repair the connection (for example with ``replace_controller()``) and return ``True``
+        to retry once.
+        """
+        self._clear_tasker_cache()
+        try:
+            return self._capture()
+        except Exception as exc:
+            hook = self.on_screencap_error
+            if hook is None or not hook(self, exc):
+                raise
+        logger.info("screenshot retry after recovery hook")
+        return self._capture()
+
+    def _clear_tasker_cache(self) -> None:
+        # Compatible light-weight taskers may omit clear_cache().
+        clear_cache = getattr(self.tasker, "clear_cache", None)
+        if not callable(clear_cache):
+            return
+        try:
+            clear_cache()
+        except Exception:
+            logger.warning("tasker cache clear failed", exc_info=True)
+
+    def _capture(self) -> numpy.ndarray:
         started = time.perf_counter()
         job = self.controller.post_screencap().wait()
         elapsed_ms = (time.perf_counter() - started) * 1000
@@ -152,6 +183,18 @@ class Runtime:
         image = job.get()
         logger.debug("screenshot captured elapsed_ms=%.1f", elapsed_ms)
         return image
+
+    def replace_controller(self, controller: Any) -> None:
+        """Switch to another connected controller, rebinding it to the tasker.
+
+        The current controller stays in place when the bind is refused.
+        """
+        bind = getattr(self.tasker, "bind", None)
+        if self.resource is not None and callable(bind):
+            if not bind(self.resource, controller):
+                raise RuntimeError("Failed to bind the replacement controller to the tasker")
+        self.controller = controller
+        logger.info("controller replaced")
 
     def match(
         self, locator: Locator, image: numpy.ndarray, *, label: str | None = None
@@ -222,6 +265,11 @@ class Runtime:
             return None
         return self.debug.draw(image, *boxes, label=label, color=color)
 
+    def mark(self, tag: str, image: numpy.ndarray, *, label: str = "") -> None:
+        """Keep ``image`` as the latest evidence for ``tag``; no-op when debug is disabled."""
+        if self.debug is not None:
+            self.debug.mark(tag, image, label=label)
+
     def click_area(
         self,
         area: Rect,
@@ -277,9 +325,15 @@ class Runtime:
             raise ValueError("swipe requires at least two points")
 
         config = self.interaction.swipe
+        # Distance-aware strategies such as ``timing.fitts()`` scale with the stroke length.
+        distance = sum(
+            hypot(end[0] - start[0], end[1] - start[1])
+            for start, end in zip(raw_path, raw_path[1:])
+        )
         duration_ms = resolve_timing(
             config.duration if duration is None else duration,
             name="swipe duration",
+            distance=distance,
         )
 
         resolved_path = tuple((interpolation or config.interpolation)(raw_path))

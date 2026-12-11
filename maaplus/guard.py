@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import TypeAlias
+from typing import Any, TypeAlias
 
 from .tick import Tick
 
@@ -16,13 +16,33 @@ class GuardResult(Enum):
     INVALIDATE = auto()
     ABORT = auto()
 
+    @staticmethod
+    def abort(reason: str = "", *, data: Any = None) -> GuardAbort:
+        """Abort like ``ABORT``, carrying a reason and data to ``GuardAbortError``."""
+        return GuardAbort(reason, data)
+
+
+@dataclass(frozen=True, slots=True)
+class GuardAbort:
+    """An abort decision with a machine-readable reason and optional payload."""
+
+    reason: str = ""
+    data: Any = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.reason, str):
+            raise TypeError("abort reason must be a string")
+
 
 class GuardAbortError(RuntimeError):
     """Raised when a guard reports a fatal global UI condition."""
 
-    def __init__(self, guard_name: str) -> None:
+    def __init__(self, guard_name: str, *, reason: str = "", data: Any = None) -> None:
         self.guard_name = guard_name
-        super().__init__(f"guard {guard_name!r} requested task abort")
+        self.reason = reason
+        self.data = data
+        message = f"guard {guard_name!r} requested task abort"
+        super().__init__(f"{message}: {reason}" if reason else message)
 
 
 class GuardLoopError(RuntimeError):
@@ -36,7 +56,19 @@ class GuardLoopError(RuntimeError):
         )
 
 
-GuardHandler: TypeAlias = Callable[[Tick], GuardResult | bool | None]
+GuardHandler: TypeAlias = Callable[[Tick], "GuardResult | GuardAbort | bool | None"]
+
+
+def _task_names(value: Collection[str] | None, *, name: str) -> frozenset[str] | None:
+    if value is None:
+        return None
+    # A bare string is a collection of characters, which is never what was meant.
+    if isinstance(value, (str, bytes)) or not isinstance(value, Collection):
+        raise TypeError(f"guard {name} must be a collection of task names")
+    names = frozenset(value)
+    if any(not isinstance(item, str) or not item.strip() for item in names):
+        raise ValueError(f"guard {name} must contain non-empty task names")
+    return names or None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -45,6 +77,10 @@ class Guard:
 
     ``cadence`` limits how often the handler is evaluated and ``cooldown`` delays the next
     evaluation after a handled condition. Both values are milliseconds and default to zero.
+
+    ``tasks`` restricts the guard to ticks of the named tasks, and ``exclude_tasks`` skips it
+    for the named tasks; give at most one. A guard restricted by ``tasks`` does not run during
+    idle watch, where no task is running.
     """
 
     name: str
@@ -53,8 +89,16 @@ class Guard:
     max_consecutive: int | None = 3
     cadence: int = 0
     cooldown: int = 0
+    tasks: frozenset[str] | None = None
+    exclude_tasks: frozenset[str] | None = None
 
     def __post_init__(self) -> None:
+        tasks = _task_names(self.tasks, name="tasks")
+        exclude_tasks = _task_names(self.exclude_tasks, name="exclude_tasks")
+        if tasks and exclude_tasks:
+            raise ValueError("guard tasks and exclude_tasks cannot both be set")
+        object.__setattr__(self, "tasks", tasks)
+        object.__setattr__(self, "exclude_tasks", exclude_tasks)
         if not isinstance(self.name, str) or not self.name.strip():
             raise ValueError("guard name must be a non-empty string")
         if not isinstance(self.priority, int) or isinstance(self.priority, bool):
@@ -70,3 +114,9 @@ class Guard:
         for field_name, value in (("cadence", self.cadence), ("cooldown", self.cooldown)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"guard {field_name} must be a non-negative integer")
+
+    def applies_to(self, task_name: str | None) -> bool:
+        """Return whether this guard runs for ``task_name``; ``None`` means idle watch."""
+        if self.tasks is not None:
+            return task_name is not None and task_name in self.tasks
+        return task_name is None or self.exclude_tasks is None or task_name not in self.exclude_tasks

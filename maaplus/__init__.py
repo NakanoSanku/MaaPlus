@@ -1,7 +1,7 @@
 from . import path, point, timing
 from .app import App, TaskHandle
 from .debug import Debug
-from .guard import Guard, GuardAbortError, GuardHandler, GuardLoopError, GuardResult
+from .guard import Guard, GuardAbort, GuardAbortError, GuardHandler, GuardLoopError, GuardResult
 from .geometry import PathInterpolator, Point, PointResolver, Rect
 from .interaction import ClickConfig, InteractionConfig, SwipeConfig
 from .instances import (
@@ -45,6 +45,7 @@ __all__ = [
     "CONTINUE",
     "Debug",
     "Guard",
+    "GuardAbort",
     "GuardAbortError",
     "GuardHandler",
     "GuardLoopError",

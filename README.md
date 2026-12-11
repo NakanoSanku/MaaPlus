@@ -189,6 +189,22 @@ written stay in memory (newest `buffer=50`) and are written automatically when a
 terminally; call `debug.flush()` to write them at any other time. The buffer keeps the tick
 screenshots alive, so lower `buffer` when memory is tight.
 
+With the default `dedupe=True`, a recognition is not buffered again while its locator, outcome, and
+screenshot are unchanged. A task stuck on a frozen screen therefore cannot push earlier evidence
+out of the buffer. To keep specific moments regardless of how much follows, mark them:
+
+```python
+def handler(tick):
+    if button := tick.match(UI.START):
+        tick.mark("last_hit", label="start button")
+        button.click()
+        return CONTINUE.after(500)
+    return CONTINUE
+```
+
+`tick.mark(tag)` keeps the latest snapshot per tag outside the buffer, and the next flush writes
+it next to the buffered recognitions. It does nothing when debug is disabled.
+
 ## Task and TaskHandler
 
 A `Task` is only a schedulable identity:
@@ -390,6 +406,12 @@ used on its own in a `ClickConfig`, a `SwipeConfig`, or a single call:
 | `point.gaussian(sigma=0.25, padding=0.0)` | Tap points cluster around the center and never leave the box. |
 | `path.bezier(samples=20, curve=0.15, jitter=0.0)` | Swipes bow slightly to one side and ease in and out; start and end stay exact. |
 | `timing.gaussian(mean_ms, std_ms, min_ms=0, max_ms=None)` | Durations vary around a mean within fixed limits. |
+| `timing.fitts(base_ms=180, scale_ms=95, min_ms=150, max_ms=900, jitter=0.08)` | Swipe duration grows with the swipe's length. |
+
+A timing strategy normally takes no argument. One with a single required positional parameter is
+distance-aware: `swipe()` passes it the length of the path in pixels, and anything without a
+distance passes `0`. `timing.fitts()` is the built-in example, and `SwipeConfig(duration=timing.fitts())`
+makes short flicks quick and long drags slower.
 
 ```python
 from maaplus import path, point, timing
@@ -440,6 +462,29 @@ safe task-switch boundary
 ```
 
 Only `YIELD` explicitly makes an unfinished task preemptible.
+
+A handler can ask whether yielding would achieve anything. `tick.preemption_pending` is `True`
+when, at the start of the tick, a higher-priority task was ready or a pause or stop had been
+requested:
+
+```python
+def farm(tick):
+    if tick.match(FarmUI.LOBBY) and tick.preemption_pending:
+        return YIELD            # a safe screen, and someone is waiting
+    ...
+    return CONTINUE
+```
+
+To time a phase, use the execution clock rather than the wall clock. `tick.elapsed_ms()` excludes
+scheduler pauses and time spent preempted, so neither can make a phase look timed out:
+
+```python
+def battle(tick):
+    start = tick.state.setdefault("battle_start", tick.elapsed_ms())
+    if tick.elapsed_ms() - start >= 15_000:
+        raise RuntimeError("battle did not finish")
+    return CONTINUE
+```
 
 ### Pacing the next tick
 
@@ -793,6 +838,26 @@ There is no separate task-handler protocol for advanced use. Direct `Task` const
 
 `Runtime` is a thin synchronous facade over MaaFramework. It exposes screenshot, recognition, click, swipe, and stop primitives. It does not own screenshot caching, application scenes, handler state, or scheduling decisions.
 
+Before every screenshot it calls the tasker's `clear_cache()`. MaaFramework keeps each recognition
+queryable until told otherwise, and that history would otherwise grow for as long as the process
+runs.
+
+A lost device connection can be repaired without restarting the app. Set a hook that is called
+once when a screenshot fails; return `True` after repairing to retry the capture once, or `False`
+to let the failure propagate:
+
+```python
+def reconnect(runtime, error):
+    controller = AdbController(...)          # build and connect a fresh controller
+    if not controller.post_connection().wait().succeeded:
+        return False
+    runtime.replace_controller(controller)   # rebinds it to the tasker
+    return True
+
+
+app.scheduler.runtime.on_screencap_error = reconnect
+```
+
 ### Scheduler
 
 Scheduler owns ready work, timed and recurring triggers, priority selection, safe-point cooperative preemption, the suspended stack, coalescing, and pause/resume/stop lifecycle. It does not understand application scenes.
@@ -846,9 +911,19 @@ def notice_guard(tick: Tick):
 app.guard("notice", notice_guard, priority=100)
 ```
 
+A guard applies to every task by default. Limit it with `tasks` or skip it with `exclude_tasks`
+(give at most one). A guard limited by `tasks` does not run during idle watch:
+
+```python
+app.guard("stamina", stamina_guard, tasks=["explore", "raid"])
+app.guard("notice", notice_guard, priority=100, exclude_tasks=["login"])
+```
+
 `HANDLED` skips the current task handler and takes a fresh screenshot on the next tick. Return
 `INVALIDATE` when recovery changes the scene and routing must run again. Return `ABORT` for a fatal
 condition: it fails the current task without retrying it, and does not stop the app or other tasks.
+To say why, return `GuardResult.abort("stamina_empty", data={"policy": "skip"})` instead; the
+reason and data are available as `handle.failure.error.reason` and `.data`.
 Guards run in descending priority order and stop after the first non-`IGNORE` result. A
 guard that handles too many consecutive ticks raises `GuardLoopError` by default; configure
 `max_consecutive=None` only when repeated handling is intentional.

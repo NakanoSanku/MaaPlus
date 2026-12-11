@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from heapq import heapify, heappop, heappush
 from itertools import count
@@ -11,7 +11,7 @@ from time import monotonic
 from typing import Any
 
 from .debug import Debug
-from .guard import Guard, GuardAbortError, GuardLoopError, GuardResult
+from .guard import Guard, GuardAbort, GuardAbortError, GuardLoopError, GuardResult
 from .interaction import InteractionConfig
 from .runtime import Runtime
 from .task import (
@@ -145,10 +145,22 @@ class Scheduler:
         with self._condition:
             return tuple(self._guards)
 
-    def add_guard(self, guard: Guard) -> Guard:
-        """Register one global guard; higher priority guards run first."""
+    def add_guard(
+        self,
+        guard: Guard,
+        *,
+        tasks: Collection[str] | None = None,
+        exclude_tasks: Collection[str] | None = None,
+    ) -> Guard:
+        """Register one global guard; higher priority guards run first.
+
+        ``tasks`` or ``exclude_tasks`` replace the guard's own task scope, and the scoped guard
+        that was registered is returned.
+        """
         if not isinstance(guard, Guard):
             raise TypeError("guard must be a Guard instance")
+        if tasks is not None or exclude_tasks is not None:
+            guard = replace(guard, tasks=tasks, exclude_tasks=exclude_tasks)
         with self._condition:
             if any(existing.name == guard.name for existing in self._guards):
                 raise ValueError(f"guard name already registered: {guard.name!r}")
@@ -435,13 +447,20 @@ class Scheduler:
         tick_started = monotonic()
         self._check_timeout(task, execution)
         try:
+            image = self.runtime.screenshot()
+            with self._condition:
+                # Read after the capture so the handler sees the latest request.
+                preemption_pending = self._paused or self._stop_requested or (
+                    bool(self._ready) and self._ready[0][2].priority > task.priority
+                )
             tick = Tick(
                 runtime=self.runtime,
-                image=self.runtime.screenshot(),
+                image=image,
                 execution=execution,
+                preemption_pending=preemption_pending,
             )
             guard_started = monotonic()
-            if self._run_guards(task, tick, execution):
+            if self._run_guards(task.name, tick, execution):
                 self._check_timeout(task, execution)
                 guard_elapsed_ms = (monotonic() - guard_started) * 1000
                 tick_elapsed_ms = (monotonic() - tick_started) * 1000
@@ -489,13 +508,16 @@ class Scheduler:
 
     def _run_guards(
         self,
-        task: Task,
+        task_name: str | None,
         tick: Tick,
         execution: ExecutionContext,
     ) -> bool:
-        """Run global guards in priority order and report whether one handled the tick."""
+        """Run the guards in scope for ``task_name`` (``None`` during idle watch) by priority.
+
+        Report whether one handled the tick.
+        """
         with self._condition:
-            guards = tuple(self._guards)
+            guards = tuple(guard for guard in self._guards if guard.applies_to(task_name))
         if not guards:
             return False
 
@@ -512,6 +534,10 @@ class Scheduler:
                 self._guard_last_checked[guard] = now
             checked.append(guard)
             raw_decision = guard.handler(tick)
+            if isinstance(raw_decision, GuardAbort):
+                raise GuardAbortError(
+                    guard.name, reason=raw_decision.reason, data=raw_decision.data,
+                )
             if raw_decision is None or raw_decision is False:
                 decision = GuardResult.IGNORE
             elif raw_decision is True:
@@ -520,7 +546,7 @@ class Scheduler:
                 decision = raw_decision
             if not isinstance(decision, GuardResult):
                 raise TypeError(
-                    f"Guard {guard.name!r} handler must return GuardResult, bool, or None; "
+                    f"Guard {guard.name!r} handler must return GuardResult, GuardAbort, bool, or None; "
                     f"got {type(raw_decision).__name__}"
                 )
 
@@ -819,12 +845,11 @@ class Scheduler:
     def _run_idle_watch(self) -> None:
         try:
             if self.guards:
-                idle_task = Task("__maaplus_idle_watch__", lambda tick: TaskResult.DONE)
-                execution = ExecutionContext(task_name=idle_task.name)
+                execution = ExecutionContext(task_name="__maaplus_idle_watch__")
                 tick = Tick(
                     runtime=self.runtime, image=self.runtime.screenshot(), execution=execution,
                 )
-                self._run_guards(idle_task, tick, execution)
+                self._run_guards(None, tick, execution)
         except Exception as exc:
             with self._condition:
                 signature = (type(exc), str(exc))

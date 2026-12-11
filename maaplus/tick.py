@@ -45,6 +45,9 @@ class Tick:
     runtime: Runtime
     image: numpy.ndarray
     execution: ExecutionContext | None = None
+    # Whether, when this tick began, a higher-priority task was ready or a pause or stop had
+    # been requested. Returning ``YIELD`` at a safe point lets the scheduler act on it.
+    preemption_pending: bool = False
     _matches: dict[int, tuple[Locator, MatchResult]] = field(
         default_factory=dict, init=False, repr=False, compare=False,
     )
@@ -65,8 +68,12 @@ class Tick:
         """Mutable state owned by this execution."""
         return self.context.state
 
-    def _now_ms(self) -> float:
-        """Execution time, which excludes scheduler pauses and preemption."""
+    def elapsed_ms(self) -> float:
+        """Milliseconds this execution has run, excluding scheduler pauses and preemption.
+
+        Record ``start = tick.elapsed_ms()`` and compare later readings against it to time a
+        phase without counting time the task did not own the UI.
+        """
         return self.context.elapsed_ms(monotonic())
 
     def match(
@@ -138,7 +145,7 @@ class Tick:
 
         index = _cooldown_key(key)
         cooldowns = self.context._cooldowns
-        now = self._now_ms()
+        now = self.elapsed_ms()
         record = cooldowns.get(index)
         if record is not None and now < record.next_allowed_ms:
             return False
@@ -157,6 +164,10 @@ class Tick:
     ) -> Path | None:
         """Save this snapshot with boxes; return None when debug is disabled."""
         return self.runtime.draw(self.image, *boxes, label=label, color=color)
+
+    def mark(self, tag: str, *, label: str = "") -> None:
+        """Keep this snapshot as the latest evidence for ``tag`` until the next debug flush."""
+        self.runtime.mark(tag, self.image, label=label)
 
     def click(self, point: Point, duration: Timing | None = None) -> bool:
         """Click one exact point."""

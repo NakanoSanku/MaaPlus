@@ -44,6 +44,11 @@ class Debug:
     match, so the lighter policies keep ticks fast. Recognitions that are not rendered are
     kept in memory, newest ``buffer`` entries, and written by ``flush()``. The buffer holds
     references to the tick screenshots, which MaaPlus never mutates.
+
+    With ``dedupe`` (default), a recognition is not buffered again while its locator, outcome
+    and screenshot are unchanged, so a frozen screen cannot push earlier evidence out of the
+    buffer. ``mark(tag, image)`` keeps the latest snapshot per tag outside the buffer;
+    ``flush()`` writes those too.
     """
 
     def __init__(
@@ -56,6 +61,7 @@ class Debug:
         metadata: dict[str, Any] | None = None,
         save: SavePolicy = "all",
         buffer: int = 50,
+        dedupe: bool = True,
     ) -> None:
         if save not in _SAVE_POLICIES:
             raise ValueError(f"save must be one of {', '.join(_SAVE_POLICIES)}")
@@ -77,6 +83,10 @@ class Debug:
         self.line_width = line_width
         self.metadata = dict(metadata or {})
         self.save = save
+        if not isinstance(dedupe, bool):
+            raise TypeError("dedupe must be a boolean")
+        self.dedupe = dedupe
+        self._marks: dict[str, tuple[numpy.ndarray, str]] = {}
         self._pending: deque[tuple[numpy.ndarray, Locator, MatchResult, str]] = deque(maxlen=buffer)
         self._font = (
             ImageFont.truetype(str(font), size=16) if font else ImageFont.load_default(size=16)
@@ -119,9 +129,41 @@ class Debug:
         # Diagnostics must not turn a successful recognition into a failed task.
         if self.save == "on_failure" or (self.save == "hits" and not result.hit):
             with self._lock:
-                self._pending.append((image, locator, result, label))
+                if not (self.dedupe and self._buffered(image, locator, result)):
+                    self._pending.append((image, locator, result, label))
             return None
         return self._render_match(image, locator, result, label)
+
+    def _buffered(self, image: numpy.ndarray, locator: Locator, result: MatchResult) -> bool:
+        """Whether the newest buffered entry for ``locator`` already shows this frame."""
+        for previous_image, previous_locator, previous_result, _ in reversed(self._pending):
+            if previous_locator is not locator:
+                continue
+            if previous_result.hit != result.hit or previous_result.box != result.box:
+                return False
+            if previous_image is image:
+                return True
+            try:
+                import numpy
+
+                return bool(numpy.array_equal(previous_image, image))
+            except Exception:
+                return False
+        return False
+
+    def mark(self, tag: str, image: numpy.ndarray, *, label: str = "") -> None:
+        """Keep ``image`` as the latest evidence for ``tag``, replacing the previous one.
+
+        Marks live outside the recognition buffer, so they survive however many recognitions
+        follow, and are written by the next ``flush()``. Typical tags are ``"last_hit"`` and
+        ``"last_input"``.
+        """
+        if not isinstance(tag, str) or not tag.strip():
+            raise ValueError("mark tag must be a non-empty string")
+        if not isinstance(label, str):
+            raise TypeError("mark label must be a string")
+        with self._lock:
+            self._marks[tag] = (image, label)
 
     @property
     def pending(self) -> int:
@@ -130,20 +172,29 @@ class Debug:
             return len(self._pending)
 
     def flush(self) -> list[Path]:
-        """Render buffered recognitions oldest first, clear the buffer, and return the paths.
+        """Render buffered recognitions oldest first, then marks, and return the paths.
 
-        Each written path is also set as that ``MatchResult.debug_path``. Retention by
-        ``max_images`` still applies.
+        The buffer and the marks are cleared. Each written recognition path is also set as that
+        ``MatchResult.debug_path``. Retention by ``max_images`` still applies.
         """
         with self._lock:
             pending = list(self._pending)
             self._pending.clear()
+            marks = list(self._marks.items())
+            self._marks.clear()
         paths = []
         for image, locator, result, label in pending:
             path = self._render_match(image, locator, result, label)
             if path is not None:
                 result.debug_path = path
                 paths.append(path)
+        for tag, (image, label) in marks:
+            try:
+                paths.append(
+                    self._save(image, f"{tag} | {label}" if label else tag, [], status="MARK")
+                )
+            except Exception:
+                logger.warning("debug mark failed tag=%s", tag, exc_info=True)
         return paths
 
     def _render_match(

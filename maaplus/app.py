@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -142,14 +142,16 @@ class App(Generic[ContextT]):
     def guard(
         self, name: str, handler: GuardHandler, *, priority: int = 0,
         max_consecutive: int | None = 3, cadence: int | timedelta = 0,
-        cooldown: int | timedelta = 0,
+        cooldown: int | timedelta = 0, tasks: Collection[str] | None = None,
+        exclude_tasks: Collection[str] | None = None,
     ) -> Guard: ...
 
     @overload
     def guard(
         self, name: str, handler: None = None, *, priority: int = 0,
         max_consecutive: int | None = 3, cadence: int | timedelta = 0,
-        cooldown: int | timedelta = 0,
+        cooldown: int | timedelta = 0, tasks: Collection[str] | None = None,
+        exclude_tasks: Collection[str] | None = None,
     ) -> Callable[[GuardHandler], Guard]: ...
 
     def guard(
@@ -161,15 +163,21 @@ class App(Generic[ContextT]):
         max_consecutive: int | None = 3,
         cadence: int | timedelta = 0,
         cooldown: int | timedelta = 0,
+        tasks: Collection[str] | None = None,
+        exclude_tasks: Collection[str] | None = None,
     ) -> Guard | Callable[[GuardHandler], Guard]:
-        """Register one global guard checked before routed task handlers."""
+        """Register one global guard checked before routed task handlers.
+
+        ``tasks`` limits the guard to the named tasks and ``exclude_tasks`` skips it for them.
+        """
         cadence_ms = milliseconds(cadence, name="cadence")
         cooldown_ms = milliseconds(cooldown, name="cooldown")
         if handler is None:
             def register(handler: GuardHandler) -> Guard:
                 return self.guard(
                     name, handler, priority=priority, max_consecutive=max_consecutive,
-                    cadence=cadence_ms, cooldown=cooldown_ms,
+                    cadence=cadence_ms, cooldown=cooldown_ms, tasks=tasks,
+                    exclude_tasks=exclude_tasks,
                 )
             return register
         return self.scheduler.add_guard(
@@ -180,6 +188,8 @@ class App(Generic[ContextT]):
                 max_consecutive=max_consecutive,
                 cadence=cadence_ms,
                 cooldown=cooldown_ms,
+                tasks=tasks,
+                exclude_tasks=exclude_tasks,
             )
         )
 

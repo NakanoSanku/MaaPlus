@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import inspect
 import random as _random
 from collections.abc import Callable
 from datetime import timedelta
+from functools import lru_cache
+from math import isfinite, log2
 from typing import TypeAlias
 
-TimingResolver: TypeAlias = Callable[[], int]
+# A strategy takes no argument, or one required positional argument: the movement distance in
+# pixels of the action being timed (0 when the action has none, such as a click).
+TimingResolver: TypeAlias = Callable[[], int] | Callable[[float], int]
 Timing: TypeAlias = int | TimingResolver
 
 
@@ -76,13 +81,77 @@ def gaussian(
     return sample
 
 
-def resolve(value: Timing | timedelta, *, name: str = "timing") -> int:
+def fitts(
+    base_ms: int = 180, scale_ms: float = 95, *, min_ms: int = 150, max_ms: int = 900,
+    jitter: float = 0.08,
+) -> TimingResolver:
+    """Return a distance-aware strategy: longer movements take longer, as in Fitts's law.
+
+    The duration is ``base_ms + scale_ms * log2(1 + distance / 100)``, varied by up to
+    ``jitter`` as a fraction, then limited to ``[min_ms, max_ms]``. It receives the swipe
+    length from ``Runtime.swipe()``; where there is no distance it resolves from ``base_ms``.
+    """
+    base = _validate_milliseconds(base_ms, name="base_ms")
+    minimum = _validate_milliseconds(min_ms, name="min_ms")
+    maximum = _validate_milliseconds(max_ms, name="max_ms")
+    if minimum > maximum:
+        raise ValueError("min_ms must be <= max_ms")
+    for label, amount in (("scale_ms", scale_ms), ("jitter", jitter)):
+        if (
+            isinstance(amount, bool) or not isinstance(amount, (int, float))
+            or not isfinite(amount) or amount < 0
+        ):
+            raise ValueError(f"{label} must be a non-negative number")
+    if jitter >= 1:
+        raise ValueError("jitter must be < 1")
+
+    def sample(distance: float) -> int:
+        duration = base + scale_ms * log2(1 + max(0.0, distance) / 100)
+        duration *= 1 + _random.uniform(-jitter, jitter)
+        return min(max(round(duration), minimum), maximum)
+
+    return sample
+
+
+def _inspect_distance(strategy: Callable[..., int]) -> bool:
+    try:
+        parameters = inspect.signature(strategy).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    # Only a required positional parameter opts in, so zero-argument strategies that bind
+    # their own defaults (``lambda low=40, high=80: ...``) keep working unchanged.
+    return any(
+        parameter.default is inspect.Parameter.empty
+        and parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+        for parameter in parameters
+    )
+
+
+_inspect_distance_cached = lru_cache(maxsize=256)(_inspect_distance)
+
+
+def _wants_distance(strategy: Callable[..., int]) -> bool:
+    try:
+        return _inspect_distance_cached(strategy)
+    except TypeError:  # unhashable callable
+        return _inspect_distance(strategy)
+
+
+def resolve(
+    value: Timing | timedelta, *, name: str = "timing", distance: float | None = None,
+) -> int:
     """Resolve integer milliseconds, a ``timedelta``, or a timing strategy to milliseconds.
 
     A strategy is called once per resolution, so ``random(40, 80)`` samples a new value each time.
-    The result is always a non-negative integer.
+    A strategy with one required positional parameter receives ``distance`` (0 when the caller
+    has none). The result is always a non-negative integer.
     """
     if isinstance(value, timedelta):
         return milliseconds(value, name=name)
-    resolved = value() if callable(value) else value
+    if not callable(value):
+        return _validate_milliseconds(value, name=name)
+    if _wants_distance(value):
+        resolved = value(0.0 if distance is None else float(distance))
+    else:
+        resolved = value()
     return _validate_milliseconds(resolved, name=name)
