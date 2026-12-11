@@ -68,7 +68,7 @@ def _task_names(value: Collection[str] | None, *, name: str) -> frozenset[str] |
     names = frozenset(value)
     if any(not isinstance(item, str) or not item.strip() for item in names):
         raise ValueError(f"guard {name} must contain non-empty task names")
-    return names or None
+    return names
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -80,7 +80,8 @@ class Guard:
 
     ``tasks`` restricts the guard to ticks of the named tasks, and ``exclude_tasks`` skips it
     for the named tasks; give at most one. A guard restricted by ``tasks`` does not run during
-    idle watch, where no task is running.
+    idle watch, where no task is running. An empty ``tasks`` matches no task, so the guard
+    never runs; an empty ``exclude_tasks`` excludes nothing.
     """
 
     name: str
@@ -93,9 +94,11 @@ class Guard:
     exclude_tasks: frozenset[str] | None = None
 
     def __post_init__(self) -> None:
+        # An empty ``tasks`` stays empty and matches no task; it must never widen to "all".
         tasks = _task_names(self.tasks, name="tasks")
-        exclude_tasks = _task_names(self.exclude_tasks, name="exclude_tasks")
-        if tasks and exclude_tasks:
+        # Excluding nothing is the same as having no exclusion.
+        exclude_tasks = _task_names(self.exclude_tasks, name="exclude_tasks") or None
+        if tasks is not None and exclude_tasks:
             raise ValueError("guard tasks and exclude_tasks cannot both be set")
         object.__setattr__(self, "tasks", tasks)
         object.__setattr__(self, "exclude_tasks", exclude_tasks)

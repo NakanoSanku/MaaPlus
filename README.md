@@ -912,7 +912,8 @@ app.guard("notice", notice_guard, priority=100)
 ```
 
 A guard applies to every task by default. Limit it with `tasks` or skip it with `exclude_tasks`
-(give at most one). A guard limited by `tasks` does not run during idle watch:
+(give at most one). A guard limited by `tasks` does not run during idle watch, and an empty
+`tasks` matches no task at all:
 
 ```python
 app.guard("stamina", stamina_guard, tasks=["explore", "raid"])

@@ -45,8 +45,8 @@ class Debug:
     kept in memory, newest ``buffer`` entries, and written by ``flush()``. The buffer holds
     references to the tick screenshots, which MaaPlus never mutates.
 
-    With ``dedupe`` (default), a recognition is not buffered again while its locator, outcome
-    and screenshot are unchanged, so a frozen screen cannot push earlier evidence out of the
+    With ``dedupe`` (default), a recognition is not buffered again while its locator (the same
+    object or an equal one), outcome and screenshot are unchanged, so a frozen screen cannot push earlier evidence out of the
     buffer. ``mark(tag, image)`` keeps the latest snapshot per tag outside the buffer;
     ``flush()`` writes those too.
     """
@@ -137,7 +137,7 @@ class Debug:
     def _buffered(self, image: numpy.ndarray, locator: Locator, result: MatchResult) -> bool:
         """Whether the newest buffered entry for ``locator`` already shows this frame."""
         for previous_image, previous_locator, previous_result, _ in reversed(self._pending):
-            if previous_locator is not locator:
+            if previous_locator is not locator and not _same_locator(previous_locator, locator):
                 continue
             if previous_result.hit != result.hit or previous_result.box != result.box:
                 return False
@@ -299,6 +299,14 @@ class Debug:
                 path.unlink(missing_ok=True)
         except OSError:
             logger.warning("could not prune debug images in %s", self.output_dir, exc_info=True)
+
+
+def _same_locator(left: Locator, right: Locator) -> bool:
+    """Value equality, so a locator rebuilt on every tick still counts as the same one."""
+    try:
+        return type(left) is type(right) and bool(left == right)
+    except Exception:
+        return False
 
 
 def _rect(value: Any) -> Rect | None:

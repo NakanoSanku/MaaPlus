@@ -449,7 +449,9 @@ class Scheduler:
         try:
             image = self.runtime.screenshot()
             with self._condition:
-                # Read after the capture so the handler sees the latest request.
+                # Read after the capture so the handler sees the latest request, including
+                # a schedule that came due while the screenshot was being taken.
+                self._activate_due_locked()
                 preemption_pending = self._paused or self._stop_requested or (
                     bool(self._ready) and self._ready[0][2].priority > task.priority
                 )
