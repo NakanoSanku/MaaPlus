@@ -874,7 +874,7 @@ class Scheduler:
                         continue
                     if self._paused:
                         execution.suspend_timeout(monotonic())
-                    else:
+                    elif not execution._guard_held:
                         execution.resume_timeout(monotonic())
                     self._statuses[task] = TaskStatus.RUNNING
 

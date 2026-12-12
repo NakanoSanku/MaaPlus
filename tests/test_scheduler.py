@@ -1,10 +1,10 @@
 import unittest
-from time import sleep
+from time import monotonic, sleep
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from maaplus import (
-    App, ChainTimeoutError, CONTINUE, DONE, EventKind, GuardResult, TaskFailedError,
+    App, ChainTimeoutError, CONTINUE, DONE, EventKind, ExecutionContext, GuardResult, TaskFailedError,
     TaskStatus, TaskTimeoutError, YIELD,
 )
 
@@ -35,6 +35,41 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(TaskStatus.DONE, chain.status)
         self.assertLess(observations[0], 90)
         self.assertGreaterEqual(observations[0], 0)
+
+    def test_hold_defers_resume_until_after_slow_release_frame(self):
+        delay = 0
+        elapsed = []
+
+        def clock():
+            return monotonic() + delay
+
+        def capture():
+            nonlocal delay
+            if elapsed:
+                delay += 60  # A reconnect during the screenshot that clears the guard.
+
+        self.runtime.screenshot = capture
+        with (
+            patch("maaplus.scheduler.monotonic", clock),
+            patch("maaplus.tick.monotonic", clock),
+            patch.object(ExecutionContext, "resume_timeout", autospec=True,
+                         side_effect=ExecutionContext.resume_timeout) as resume,
+        ):
+            @self.app.guard("loading")
+            def guard(tick):
+                if not elapsed:
+                    elapsed.append(tick.elapsed_ms())
+                    resume.reset_mock()
+                    return GuardResult.HOLD
+                resume.assert_not_called()
+                return GuardResult.IGNORE
+
+            stage = self.app.task("work", lambda t: elapsed.append(t.elapsed_ms()) or DONE, timeout=2_000)
+            chain = self.app.chain("job", [stage], timeout=2_000).submit()
+            self.app.run(raise_on_failure=True)
+            resume.assert_called_once()
+        self.assertEqual(TaskStatus.DONE, chain.status)
+        self.assertLess(elapsed[-1], 2_000)
 
     def test_handled_still_consumes_time(self):
         self.app.guard("dialog", lambda _: GuardResult.HANDLED, max_consecutive=None)
