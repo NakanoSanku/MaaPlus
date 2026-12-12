@@ -15,6 +15,7 @@ from .tick import Tick
 from .timing import milliseconds
 
 ContextT = TypeVar("ContextT")
+TargetT = TypeVar("TargetT", contravariant=True)
 logger = get_logger(__name__)
 
 
@@ -30,7 +31,7 @@ class NavigationError(RuntimeError):
     """Raised when context restoration exceeds its configured limits."""
 
 
-class Navigator(Protocol[ContextT]):
+class Navigator(Protocol[TargetT]):
     """Application-defined adapter that makes an external UI context available.
 
     ``ensure()`` receives the current ``Tick``. It returns ``READY`` only when that snapshot already
@@ -38,7 +39,7 @@ class Navigator(Protocol[ContextT]):
     ``FAILED`` result stops the routed task. Legacy boolean returns remain accepted.
     """
 
-    def ensure(self, target: ContextT, tick: Tick) -> NavigationState: ...
+    def ensure(self, target: TargetT, tick: Tick) -> NavigationState: ...
 
 
 class GraphNavigator(Generic[ContextT]):

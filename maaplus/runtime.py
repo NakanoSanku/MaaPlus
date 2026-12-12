@@ -324,6 +324,22 @@ class Runtime:
         if self.debug is not None:
             self.debug.mark(tag, image, label=label)
 
+    def click_key(self, key: int) -> None:
+        """Send a platform key code, using the same pacing as touch actions."""
+        self._wait_action_interval()
+        if not self.controller.post_click_key(key).wait().succeeded:
+            raise RuntimeError(f"MaaFramework key press failed for key {key}")
+        self._last_input_end = time.monotonic()
+        self._last_point = None
+
+    def input_text(self, text: str) -> None:
+        """Type into the focused control without including its contents in logs."""
+        self._wait_action_interval()
+        if not self.controller.post_input_text(text).wait().succeeded:
+            raise RuntimeError("MaaFramework text input failed")
+        self._last_input_end = time.monotonic()
+        self._last_point = None
+
     def click_area(
         self,
         area: Rect,

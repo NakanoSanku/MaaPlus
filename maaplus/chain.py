@@ -41,10 +41,12 @@ class TaskChain:
             raise ValueError("repeats must be a non-negative integer")
         if stop_after is not None and not callable(stop_after):
             raise TypeError("stop_after must be callable")
-        if not callable(between_cycles):
-            between_cycles = milliseconds(between_cycles, name="between_cycles")
+        self.between_cycles: int | Callable[[int], int | timedelta]
+        if isinstance(between_cycles, (int, timedelta)) or not callable(between_cycles):
+            self.between_cycles = milliseconds(between_cycles, name="between_cycles")
+        else:
+            self.between_cycles = between_cycles
         self.repeats = repeats
-        self.between_cycles = between_cycles
         self.stop_after = stop_after
         self.timeout = None if timeout is None else milliseconds(timeout, name="timeout", positive=True)
         self._index: int | None = None
@@ -100,4 +102,6 @@ class TaskChain:
         if self.repeats and completed >= self.repeats:
             return None
         delay = self.between_cycles
-        return milliseconds(delay(completed) if callable(delay) else delay, name="between_cycles")
+        if isinstance(delay, int):
+            return delay
+        return milliseconds(delay(completed), name="between_cycles")

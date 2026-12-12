@@ -91,8 +91,8 @@ class Guard:
     max_consecutive: int | None = 3
     cadence: int = 0
     cooldown: int = 0
-    tasks: frozenset[str] | None = None
-    exclude_tasks: frozenset[str] | None = None
+    tasks: Collection[str] | None = None
+    exclude_tasks: Collection[str] | None = None
 
     def __post_init__(self) -> None:
         # An empty ``tasks`` stays empty and matches no task; it must never widen to "all".

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from datetime import timedelta
 from functools import lru_cache
 from math import isfinite, log2
-from typing import TypeAlias
+from typing import TypeAlias, cast
 
 # A strategy takes no argument, or one required positional argument: the movement distance in
 # pixels of the action being timed (0 when the action has none, such as a click).
@@ -150,8 +150,10 @@ def resolve(
         return milliseconds(value, name=name)
     if not callable(value):
         return _validate_milliseconds(value, name=name)
-    if _wants_distance(value):
-        resolved = value(0.0 if distance is None else float(distance))
+    # _wants_distance inspects the signature to choose the correct call arity.
+    strategy = cast(Callable[..., int], value)
+    if _wants_distance(strategy):
+        resolved = strategy(0.0 if distance is None else float(distance))
     else:
-        resolved = value()
+        resolved = strategy()
     return _validate_milliseconds(resolved, name=name)

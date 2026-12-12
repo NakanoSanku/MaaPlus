@@ -259,6 +259,7 @@ app.run(interval=300)
 - `on_screencap_error(runtime, exc) -> bool`：当硬件截屏失败时触发一次，可在回调里调用 `runtime.replace_controller(fallback_controller)` 热切换并重新 `tasker.bind()`，返回 `True` 立即重试本次截屏。
 - `maaplus.adb` 提供 `discover_devices()`、`select_device(devices, serial)`、`connect_device(device, short_side=720)` 和 `reconnect_device(runtime, serial, short_side=720)`。重连会重新发现指定地址。替换成功后默认调用旧控制器可用的 `close()`，共享控制器可传 `close_previous=False`。
 - `runtime.start_app(package)` 和 `runtime.stop_app(package)` 等待操作完成。`post_start_app` 和 `post_stop_app` 直接返回可跨帧查询的 Job。
+- `tick.click_key(key)` 发送平台按键码，`tick.input_text(text)` 在当前焦点输入文字。两者都遵循交互间隔、标记当前帧活跃，并在设备拒绝操作时抛出 `RuntimeError`。
 - 按顺序执行多套任务配置时，用 `App.from_runtime(runtime, owns_runtime=False)` 复用连接与资源。每个 App 拥有独立调度器，调用方在所有步骤结束后关闭 Runtime。
 
 ### 5.6 多实例、事件与调试取证

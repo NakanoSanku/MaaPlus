@@ -68,6 +68,20 @@ class RuntimeTests(unittest.TestCase):
         self.controller.close.assert_called_once()
         replacement.close.assert_not_called()
 
+    def test_key_and_text_input_use_runtime_and_mark_activity(self):
+        tick = Tick(self.runtime, self.frame)
+        tick.click_key(4)
+        self.assertTrue(tick.active)
+        self.controller.post_click_key.assert_called_once_with(4)
+        tick = Tick(self.runtime, self.frame)
+        tick.input_text("test")
+        self.assertTrue(tick.active)
+        self.controller.post_input_text.assert_called_once_with("test")
+        self.controller.post_input_text.return_value.wait.return_value.succeeded = False
+        with self.assertRaises(RuntimeError) as failed:
+            tick.input_text("private text")
+        self.assertNotIn("private text", str(failed.exception))
+
     def test_app_control_exposes_jobs_and_propagates_failure(self):
         job = self.controller.post_stop_app.return_value
         self.assertIs(job, self.runtime.post_stop_app("app"))

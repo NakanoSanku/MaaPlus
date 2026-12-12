@@ -175,7 +175,9 @@ class Tick:
         each permitted action waits for the next entry, and the last entry repeats. Passing a
         locator as ``key`` ties the pacing to that element, so a miss in ``match()`` resets it.
         """
-        if isinstance(delay, Sequence) and not isinstance(delay, (str, bytes)):
+        if isinstance(delay, (str, bytes)):
+            raise TypeError("cooldown delay must be a timing or a sequence of timings")
+        if isinstance(delay, Sequence):
             steps = tuple(delay)
             if not steps:
                 raise ValueError("cooldown delay sequence must not be empty")
@@ -209,6 +211,16 @@ class Tick:
     def mark(self, tag: str, *, label: str = "") -> None:
         """Keep this snapshot as the latest evidence for ``tag`` until the next debug flush."""
         self.runtime.mark(tag, self.image, label=label)
+
+    def click_key(self, key: int) -> None:
+        """Send a platform key code."""
+        self._mark_active()
+        self.runtime.click_key(key)
+
+    def input_text(self, text: str) -> None:
+        """Type into the focused control."""
+        self._mark_active()
+        self.runtime.input_text(text)
 
     def click(self, point: Point, duration: Timing | None = None) -> bool:
         """Click one exact point."""

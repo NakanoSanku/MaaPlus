@@ -84,7 +84,7 @@ class InstanceConfig:
 
     @property
     def directory(self) -> Path:
-        return self.root_dir / self.name
+        return Path(self.root_dir) / self.name
 
     @property
     def debug_dir(self) -> Path:
@@ -587,7 +587,7 @@ class InstanceManager:
         join_workers: bool = False,
     ) -> None:
         errors: dict[str, BaseException] = {}
-        timeouts: dict[str, TimeoutError] = {}
+        timeouts: dict[str, TimeoutError | _FutureTimeoutError] = {}
         for item, request in requests:
             if self._is_worker(item):
                 continue

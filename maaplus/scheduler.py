@@ -30,7 +30,13 @@ from .task import (
 from .tick import Tick
 
 logger = get_logger(__name__)
-_IDLE_WATCH = object()
+
+
+class _IdleWatch:
+    """A scheduler wakeup with no active task."""
+
+
+_IDLE_WATCH = _IdleWatch()
 
 
 @dataclass(slots=True)
@@ -845,7 +851,7 @@ class Scheduler:
             while True:
                 task = self._wait_for_task(delay, deadline)
                 self._dispatch_events()
-                if task is _IDLE_WATCH:
+                if isinstance(task, _IdleWatch):
                     self._run_idle_watch()
                     delay = 0
                     continue
@@ -1021,7 +1027,7 @@ class Scheduler:
             self._push_schedule_locked(schedule)
             self._condition.notify_all()
 
-    def _wait_for_task(self, interval: int, deadline: float | None = None) -> Task | object | None:
+    def _wait_for_task(self, interval: int, deadline: float | None = None) -> Task | _IdleWatch | None:
         delay = interval / 1000
         interval_deadline: float | None = None
 
