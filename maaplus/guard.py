@@ -15,6 +15,7 @@ class GuardResult(Enum):
     HANDLED = auto()
     INVALIDATE = auto()
     ABORT = auto()
+    HOLD = auto()
 
     @staticmethod
     def abort(reason: str = "", *, data: Any = None) -> GuardAbort:

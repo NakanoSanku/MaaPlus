@@ -5,7 +5,7 @@
 它的目标只有一句话：**消除写长跑自动化脚本时的工程样板代码，但绝不重造 MaaFramework 本身。**
 
 - **它负责**：Tick 调度、优先级抢占、无状态场景导航、全局/作用域弹窗守卫、拟人化点击与滑动、截屏容错、多实例管理、结构化事件与失败现场取证。
-- **它不负责**：图像识别算法（直接使用 `maa.pipeline` 原生参数）、设备连接封装、Web 控制台或业务配置持久化。
+- 主要使用 `maa.pipeline` 原生识别参数。项目可按需导入 `maaplus.vision` 多点找色和 `maaplus.adb` 设备工具，业务配置、设备策略和控制台由应用管理。
 
 ---
 
@@ -50,6 +50,7 @@ Scheduler.run(interval=...)
   └─ 构造 Tick(image, execution, preemption_pending)
   └─ 依次运行符合作用域(tasks / exclude_tasks)的 Guard
        ├─ GuardResult.HANDLED    -> 本帧结束，不进业务 handler
+       ├─ GuardResult.HOLD       -> 挂起业务计时，下一帧继续检查守卫
        ├─ GuardResult.INVALIDATE -> 标记路由失效，下帧重新导航
        └─ GuardResult.abort(reason, data=...) -> 抛出 GuardAbortError 终止本次任务（不重试）
   └─ RoutedTaskHandler（若任务声明了 context=Scene.XXX）
@@ -227,6 +228,8 @@ app.run(interval=300)
 - `tick.match_any(a, b, c)`：按顺序短路匹配，返回第一个命中的 `(locator, MatchResult)` 或 `None`。
 - `tick.match_all(a, b)`：全部命中时返回 `tuple[MatchResult, ...]`，否则短路返回 `None`。
 - `MatchResult` 可直接作为布尔值判断（`if res := tick.match(...): res.click()`）。
+- `tick.click_on(button, cooldown=1100, target=area)` 命中并通过冷却后点击指定区域。省略 `target` 会点击匹配框。`tick.click_first(a, b, cooldown=1100)` 在第一个命中处停止，冷却中也会挡住后面的按钮。两者只在实际点击后返回 `True`。需要区分“未找到”和“正在冷却”时，先取 `hit = tick.match(button.locator)`，再用 `Button.press(tick, hit)`。
+- 自定义 `FrameMatcher` 实现 `match_frame(image)`，返回绝对坐标 `(x, y, width, height)` 或 `None`。与原生定位器共享缓存、活跃度、冷却和 Debug 取证，声明 `roi` 后也会绘制搜索区域。`from maaplus.vision import PixelPattern` 可按相对 RGB 样本查找 BGR 截图。`pattern.locate(tick)` 返回锚点，`tick.match(pattern).box` 包围全部样本。
 
 ### 5.2 冷却、状态与执行时钟
 - `tick.state_of(StateClass)`：返回本次任务执行独享的状态对象。把状态定义成带默认值的 `@dataclass`，把**类本身**传进去；同一次执行内每帧拿到同一个实例，任务重试、重新提交或下一轮周期触发时自动重建。不同的状态类互不干扰。
@@ -236,6 +239,7 @@ app.run(interval=300)
 - `tick.preemption_pending`：布尔值，当有更高优先级任务就绪（含截屏期间刚到期的定时任务）或外部请求暂停/停止时为 `True`。
 
 ### 5.3 守卫（`Guard`）
+- 加载或恢复连接时返回 `GuardResult.HOLD`，业务时钟从该帧截图开始冻结，直到守卫放行。暂停和抢占与此重叠时只扣一次。长时间等待可配置 `max_consecutive=None` 并在守卫内用独立时钟限制恢复时长。`HANDLED` 继续消耗业务预算。
 - **优先级**：数值越大越先执行。
 - **频率控制**：`cadence` 限制评估频率（如每 500ms 查一次），`cooldown` 限制触发后的冷却时间，`max_consecutive` 防止死循环（连续命中超限抛 `GuardLoopError`，不会触发任务重试）。
 - **作用域**：
@@ -253,12 +257,29 @@ app.run(interval=300)
 - `InteractionConfig.human()`：开箱即用的拟人预设（高斯落点分布、正态按压时长、贝塞尔滑动轨迹）。
 - `timing.fitts(...)`：距离感知计时器。`Runtime.swipe()` 自动传入滑动路径长度；`Runtime.click()` / `swipe()` 的 `action_interval` 自动传入“上一次动作终点 → 本次动作起点”的屏幕距离。
 - `on_screencap_error(runtime, exc) -> bool`：当硬件截屏失败时触发一次，可在回调里调用 `runtime.replace_controller(fallback_controller)` 热切换并重新 `tasker.bind()`，返回 `True` 立即重试本次截屏。
+- `maaplus.adb` 提供 `discover_devices()`、`select_device(devices, serial)`、`connect_device(device, short_side=720)` 和 `reconnect_device(runtime, serial, short_side=720)`。重连会重新发现指定地址。替换成功后默认调用旧控制器可用的 `close()`，共享控制器可传 `close_previous=False`。
+- `runtime.start_app(package)` 和 `runtime.stop_app(package)` 等待操作完成。`post_start_app` 和 `post_stop_app` 直接返回可跨帧查询的 Job。
+- 按顺序执行多套任务配置时，用 `App.from_runtime(runtime, owns_runtime=False)` 复用连接与资源。每个 App 拥有独立调度器，调用方在所有步骤结束后关闭 Runtime。
 
 ### 5.6 多实例、事件与调试取证
 - **多实例**：`InstanceManager` 在独立线程池中运行多个 `App`，支持 `start / pause / resume / stop / remove` 与 `snapshot()` 健康快照。
 - **日志上下文**：所有 MaaPlus logger 自动通过 `InstanceLogFilter` 写入 `record.instance`（当前实例名或 `"-"`），也可通过 `current_instance()` 读取，多开日志分流无需额外黑魔法。
 - **生命周期事件**：通过 `App(..., on_event=...)` 或 `app.add_listener(cb)` 订阅强类型 `SchedulerEvent`（`TASK_STARTED` / `TASK_RESUMED` / `TASK_PREEMPTED` / `TASK_COMPLETED` / `TASK_FAILED` / `TASK_CANCELLED` / `GUARD_HANDLED` / `GUARD_ABORTED`）。回调在调度锁之外执行，可安全读取状态且异常不会中断主循环。
 - **失败取证**：`Debug(output_dir, save="on_failure", buffer=50, dedupe=True)` 在内存中保留最近 N 帧（默认自动跳过静态重复帧），配合 `tick.mark("last_hit")` 保留关键锚点帧，任务永久失败时自动 `flush()` 落盘。
+
+### 5.7 任务链
+
+```python
+chain = app.chain("daily", [prepare, battle, prepare, rewards],
+                  repeats=2, between_cycles=1000, timeout=timedelta(minutes=45))
+chain.submit()
+app.run(raise_on_failure=True)
+print(chain.status, chain.completed_cycles)
+```
+
+阶段使用同一 App 注册的 TaskHandle，保留各自的优先级、守卫和重试。一个句柄可以出现多次，每次执行有新的状态。执行期间整链独占阶段句柄，调用 `chain.cancel()` 可取消当前阶段和后续安排。调度器停止后可接着运行，关闭 App 会取消未完成的链。
+
+`repeats=0` 持续循环。`between_cycles` 可传毫秒、时间差或接收已结束轮数的函数。`stop_after(stage_name)` 返回真时提前结束。超时按各阶段及重试的业务时间累计，预约等待、轮间休息、调度暂停、抢占和守卫挂起期间不计时。通过 `chain.current` 和 `chain.failure` 查看当前阶段和失败原因。阶段事件带有 `chain_name`、从 1 开始的 `cycle` 和从 0 开始的 `stage_index`，另有 `CHAIN_STARTED`、`CHAIN_CYCLE_COMPLETED`、`CHAIN_COMPLETED`、`CHAIN_CANCELLED`、`CHAIN_FAILED`。
 
 ---
 

@@ -1,5 +1,6 @@
 from . import path, point, timing
 from .app import App, TaskHandle
+from .chain import ChainTimeoutError, TaskChain
 from .debug import Debug
 from .events import EventKind, EventListener, SchedulerEvent
 from .guard import Guard, GuardAbort, GuardAbortError, GuardHandler, GuardLoopError, GuardResult
@@ -14,7 +15,7 @@ from .instances import (
     InstanceSnapshot,
     InstanceState,
 )
-from .locator import Locator, UI, locator_name
+from .locator import FrameMatcher, Locator, UI, locator_name
 from .log import InstanceLogFilter, current_instance
 from .routing import GraphNavigator, NavigationError, NavigationState, Navigator, RoutedTaskHandler, routed
 from .runtime import MatchResult, Runtime
@@ -31,10 +32,10 @@ from .task import (
     TaskStep,
     TaskTimeoutError,
 )
-from .tick import Tick
+from .tick import Button, Tick
 from .timing import Timing, TimingResolver
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 
 CONTINUE = TaskResult.CONTINUE
 YIELD = TaskResult.YIELD
@@ -43,6 +44,8 @@ DONE = TaskResult.DONE
 __all__ = [
     "AppFactory",
     "App",
+    "Button",
+    "ChainTimeoutError",
     "ClickConfig",
     "CONTINUE",
     "Debug",
@@ -57,6 +60,7 @@ __all__ = [
     "EventListener",
     "ExecutionContext",
     "ExecutionSummary",
+    "FrameMatcher",
     "InteractionConfig",
     "InstanceConfig",
     "InstanceControlError",
@@ -83,6 +87,7 @@ __all__ = [
     "SchedulerEvent",
     "SwipeConfig",
     "Task",
+    "TaskChain",
     "TaskFailure",
     "TaskFailedError",
     "TaskHandle",

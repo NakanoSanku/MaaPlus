@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Any, Generic, TypeVar, overload
 
+from .chain import TaskChain
 from .debug import Debug
 from .events import EventListener
 from .guard import Guard, GuardHandler
@@ -82,7 +83,7 @@ class App(Generic[ContextT]):
     low-level APIs remain available for advanced use.
     """
 
-    __slots__ = ("scheduler", "navigator", "_closed", "_tasks")
+    __slots__ = ("scheduler", "navigator", "_closed", "_tasks", "_chains", "_owns_runtime")
 
     def __init__(
         self,
@@ -91,8 +92,11 @@ class App(Generic[ContextT]):
         navigator: Navigator[ContextT] | None = None,
         guards: Iterable[Guard] | None = None,
         on_event: EventListener | None = None,
+        owns_runtime: bool = True,
     ) -> None:
         self.scheduler = scheduler
+        self._owns_runtime = owns_runtime
+        self._chains: dict[str, TaskChain] = {}
         self.navigator = navigator
         self._closed = False
         self._tasks: dict[str, TaskHandle] = {}
@@ -145,9 +149,11 @@ class App(Generic[ContextT]):
         navigator: Navigator[ContextT] | None = None,
         guards: Iterable[Guard] | None = None,
         on_event: EventListener | None = None,
+        owns_runtime: bool = True,
     ) -> App[ContextT]:
-        """Create an application around an already configured runtime."""
-        return cls(Scheduler(runtime), navigator=navigator, guards=guards, on_event=on_event)
+        """Set owns_runtime=False to borrow a runtime across sequential applications."""
+        return cls(Scheduler(runtime), navigator=navigator, guards=guards, on_event=on_event,
+                   owns_runtime=owns_runtime)
 
     def add_listener(self, callback: EventListener) -> EventListener:
         """Call ``callback`` with every scheduler lifecycle event; usable as a decorator."""
@@ -317,11 +323,34 @@ class App(Generic[ContextT]):
         """Registered task handles in registration order."""
         return MappingProxyType(self._tasks)
 
+    def chain(
+        self, name: str, stages: Iterable[TaskHandle], *, repeats: int = 1,
+        between_cycles: int | timedelta | Callable[[int], int | timedelta] = 0,
+        stop_after: Callable[[str], bool] | None = None, timeout: int | timedelta | None = None,
+    ) -> TaskChain:
+        """Register a sequential chain. Zero repeats means continuous execution."""
+        if name in self._chains:
+            raise ValueError(f"chain name already registered: {name!r}")
+        chain = TaskChain(self.scheduler, name, stages, repeats=repeats, between_cycles=between_cycles,
+                          stop_after=stop_after, timeout=timeout)
+        if any(self._tasks.get(stage.task.name) is not stage for stage in chain.stages):
+            raise ValueError("chain stages must be registered with this app")
+        self._chains[name] = chain
+        return chain
+
+    @property
+    def chains(self) -> Mapping[str, TaskChain]:
+        return MappingProxyType(self._chains)
+
     def remove_task(self, name: str) -> bool:
         """Cancel a registration's work, drop its records, and release its name for reuse."""
         handle = self._tasks.pop(name, None)
         if handle is None:
             return False
+        for key, chain in tuple(self._chains.items()):
+            if handle in chain.stages:
+                chain.cancel()
+                del self._chains[key]
         self.scheduler.forget(handle.task)
         return True
 
@@ -391,8 +420,10 @@ class App(Generic[ContextT]):
             except BaseException as exc:
                 errors.append(exc)
 
+        for chain in tuple(self._chains.values()):
+            chain.cancel()
         close = getattr(self.scheduler.runtime, "close", None)
-        if callable(close):
+        if self._owns_runtime and callable(close):
             try:
                 close()
             except BaseException as exc:

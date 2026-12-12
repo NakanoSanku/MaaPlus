@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable, cast
 from .debug import Debug
 from .geometry import PathInterpolator, Point, PointResolver, Rect
 from .interaction import InteractionConfig
-from .locator import Locator, locator_name, recognition_type
+from .locator import FrameMatcher, Locator, locator_name, recognition_type
 from .log import get_logger
 from .timing import Timing, resolve as resolve_timing
 
@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     import numpy
 
     from maa.define import RecognitionDetail, RecognitionResult
+    from maa.job import Job
 
 logger = get_logger(__name__)
 recognition_logger = get_logger(f"{__name__}.recognition")
@@ -31,11 +32,20 @@ def _result_attribute(result: Any, name: str) -> Any:
         return None
 
 
+@dataclass(frozen=True, slots=True)
+class _FrameDetail:
+    box: Rect | None
+
+    @property
+    def hit(self) -> bool:
+        return self.box is not None
+
+
 @dataclass(slots=True)
 class MatchResult:
     """MaaFramework recognition result with click sugar."""
 
-    detail: RecognitionDetail
+    detail: RecognitionDetail | _FrameDetail
     _click_area: Callable[..., bool] | None = field(default=None, repr=False)
     debug_path: Path | None = None
 
@@ -78,7 +88,9 @@ class MatchResult:
 
     @property
     def boxes(self) -> tuple[Rect, ...]:
-        """Boxes from the native filtered results."""
+        """Native filtered boxes, or the single box returned by a frame matcher."""
+        if isinstance(self.detail, _FrameDetail):
+            return () if self.detail.box is None else (self.detail.box,)
         boxes: list[Rect] = []
         for result in self._filtered():
             try:
@@ -185,28 +197,85 @@ class Runtime:
         logger.debug("screenshot captured elapsed_ms=%.1f", elapsed_ms)
         return image
 
-    def replace_controller(self, controller: Any) -> None:
+    def replace_controller(self, controller: Any, *, close_previous: bool = True) -> None:
         """Switch to another connected controller, rebinding it to the tasker.
 
-        The current controller stays in place when the bind is refused.
+        On failure the caller still owns the replacement. Set close_previous=False for
+        a shared controller. Native bindings without close() release on garbage collection.
         """
+        if self._closed:
+            raise RuntimeError("Runtime is closed")
+        previous = self.controller
+        if controller is previous:
+            return
         bind = getattr(self.tasker, "bind", None)
         if self.resource is not None and callable(bind):
-            if not bind(self.resource, controller):
-                raise RuntimeError("Failed to bind the replacement controller to the tasker")
+            try:
+                if not bind(self.resource, controller):
+                    raise RuntimeError("Failed to bind the replacement controller to the tasker")
+            except Exception:
+                # Some bindings update their strong references before the native bind.
+                try:
+                    if not bind(self.resource, previous):
+                        logger.error("Could not restore previous controller binding")
+                except Exception:
+                    logger.exception("Could not restore previous controller binding")
+                raise
         self.controller = controller
+        self._last_input_end = self._last_point = None
+        close = getattr(previous, "close", None)
+        if close_previous and callable(close) and previous is not self.resource and previous is not self.tasker:
+            try:
+                close()
+            except Exception:
+                logger.warning("Could not close previous controller", exc_info=True)
         logger.info("controller replaced")
+
+    def post_start_app(self, package: str) -> Job:
+        """Start an app asynchronously. Poll the returned job on subsequent ticks."""
+        return self.controller.post_start_app(package)
+
+    def post_stop_app(self, package: str) -> Job:
+        """Stop an app asynchronously. Poll the returned job on subsequent ticks."""
+        return self.controller.post_stop_app(package)
+
+    def start_app(self, package: str) -> None:
+        if not self.post_start_app(package).wait().succeeded:
+            raise RuntimeError(f"MaaFramework failed to start {package!r}")
+
+    def stop_app(self, package: str) -> None:
+        if not self.post_stop_app(package).wait().succeeded:
+            raise RuntimeError(f"MaaFramework failed to stop {package!r}")
 
     def match(
         self, locator: Locator, image: numpy.ndarray, *, label: str | None = None
     ) -> MatchResult:
-        """Run a MaaFramework recognition parameter against the supplied screenshot."""
-        reco_type = recognition_type(locator)
-        type_name = getattr(reco_type, "name", str(reco_type))
+        """Run a native recognition parameter or local matcher on this screenshot."""
         name = locator_name(locator)
+        started = time.perf_counter()
+        if isinstance(locator, FrameMatcher):
+            type_name = type(locator).__name__
+            box = locator.match_frame(image)
+            if box is not None and (len(box) != 4 or box[2] <= 0 or box[3] <= 0):
+                raise ValueError("match_frame must return a positive-size rectangle or None")
+            result = MatchResult(_FrameDetail(box), self.click_area)
+        else:
+            reco_type = recognition_type(locator)
+            type_name = getattr(reco_type, "name", str(reco_type))
+            result = self._native_match(locator, image, reco_type, type_name, started)
         if label is None:
             label = name if name is not None else getattr(locator, "custom_recognition", type_name)
-        started = time.perf_counter()
+        recognition_logger.debug(
+            "recognition type=%s name=%s locator=%r hit=%s box=%s elapsed_ms=%.1f",
+            type_name, name, locator, result.hit, result.box, (time.perf_counter() - started) * 1000,
+        )
+        if self.debug is not None:
+            result.debug_path = self.debug._match(image, locator, result, label)
+        return result
+
+    def _native_match(
+        self, locator: Locator, image: numpy.ndarray, reco_type: Any, type_name: str, started: float,
+    ) -> MatchResult:
         job = self.tasker.post_recognition(reco_type, locator, image).wait()
         if not job.succeeded:
             elapsed_ms = (time.perf_counter() - started) * 1000
@@ -239,23 +308,7 @@ class Runtime:
             )
             raise RuntimeError("MaaFramework recognition returned no recognition detail")
 
-        result = MatchResult(recognition, self.click_area)
-        elapsed_ms = (time.perf_counter() - started) * 1000
-        recognition_logger.debug(
-            "recognition type=%s name=%s locator=%r hit=%s box=%s elapsed_ms=%.1f",
-            type_name,
-            name,
-            locator,
-            result.hit,
-            result.box,
-            elapsed_ms,
-        )
-        if self.debug is not None:
-            result.debug_path = self.debug._match(
-                image, locator, result,
-                label,
-            )
-        return result
+        return MatchResult(recognition, self.click_area)
 
     def draw(
         self, image: numpy.ndarray, *boxes: Rect, label: str = "debug",

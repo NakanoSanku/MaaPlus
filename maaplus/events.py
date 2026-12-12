@@ -18,6 +18,11 @@ class EventKind(Enum):
     TASK_CANCELLED = auto()
     GUARD_HANDLED = auto()
     GUARD_ABORTED = auto()
+    CHAIN_STARTED = auto()
+    CHAIN_CYCLE_COMPLETED = auto()
+    CHAIN_COMPLETED = auto()
+    CHAIN_FAILED = auto()
+    CHAIN_CANCELLED = auto()
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +42,9 @@ class SchedulerEvent:
     reason: str = ""                # GUARD_ABORTED: GuardAbortError.reason
     error: BaseException | None = None
     instance: str | None = None     # current_instance() where the event was produced
+    chain_name: str | None = None
+    cycle: int | None = None        # one-based, on chain and stage lifecycle events
+    stage_index: int | None = None  # zero-based, distinguishes repeated stage handles
 
 
 EventListener: TypeAlias = Callable[[SchedulerEvent], None]

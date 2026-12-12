@@ -9,6 +9,7 @@ from threading import Condition
 from time import monotonic
 from typing import Any
 
+from .chain import ChainTimeoutError, TaskChain
 from .debug import Debug
 from .events import EventKind, EventListener, SchedulerEvent
 from .guard import Guard, GuardAbort, GuardAbortError, GuardLoopError, GuardResult
@@ -76,6 +77,7 @@ class Scheduler:
         "_forgotten",
         "_listeners",
         "_events",
+        "_chains",
     )
 
     def __init__(
@@ -114,6 +116,8 @@ class Scheduler:
         self._forgotten: set[Task] = set()
         self._listeners: list[EventListener] = []
         self._events: list[SchedulerEvent] = []
+        # Only active chains own stages. Repeated visits use the same reservation.
+        self._chains: dict[Task, TaskChain] = {}
         if on_event is not None:
             self.add_listener(on_event)
         for guard in guards or ():
@@ -183,6 +187,10 @@ class Scheduler:
         if task is not None:
             fields.setdefault("task_name", task.name)
             fields.setdefault("priority", task.priority)
+            if chain := self._chains.get(task):
+                fields.setdefault("chain_name", chain.name)
+                fields.setdefault("cycle", chain._completed_cycles + 1)
+                fields.setdefault("stage_index", chain._index)
         self._events.append(
             SchedulerEvent(
                 kind=kind, occurred_at=datetime.now(timezone.utc),
@@ -311,6 +319,74 @@ class Scheduler:
         with self._condition:
             return self._summaries.get(task)
 
+    def _require_unreserved_locked(self, task: Task) -> None:
+        if owner := self._chains.get(task):
+            raise RuntimeError(f"Task {task.name!r} belongs to active chain {owner.name!r}")
+
+    def _start_chain(self, chain: TaskChain, delay: int) -> None:
+        with self._condition:
+            for stage in chain.stages:
+                task = stage.task
+                self._require_unreserved_locked(task)
+                if (self._task_active_locked(task) or task in self._recurring_intervals
+                        or any(item[2].task is task for item in self._scheduled)):
+                    raise RuntimeError(f"Chain stage {task.name!r} is already scheduled")
+            chain._index = 0
+            chain._completed_cycles = 0
+            chain._spent_ms = 0
+            chain._failure = None
+            for stage in chain.stages:
+                self._chains[stage.task] = chain
+            self._queue_event_locked(EventKind.CHAIN_STARTED, chain.stages[0].task)
+            self._enqueue_stage_locked(chain.stages[0].task, delay)
+        self._dispatch_events()
+
+    def _enqueue_stage_locked(self, task: Task, delay: int) -> None:
+        self._statuses[task] = TaskStatus.PENDING
+        self._failures.pop(task, None)
+        if delay:
+            self._add_schedule(task, monotonic() + delay / 1000, trigger="chain")
+        else:
+            self._request_task_locked(task)
+        self._condition.notify_all()
+
+    def _cancel_chain(self, chain: TaskChain) -> bool:
+        with self._condition:
+            stage = chain.current
+            if stage is None or stage.task in self._cancelled:
+                return False
+            active = self._cancel_locked(stage.task)
+        self._dispatch_events()
+        return active
+
+    def _finish_chain_locked(self, task: Task, status: TaskStatus, *, delay: int | None = None) -> None:
+        chain = self._chains.get(task)
+        if chain is None:
+            return
+        assert chain._index is not None
+        if status is TaskStatus.DONE:
+            final_stage = chain._index + 1 == len(chain.stages)
+            if final_stage:
+                self._queue_event_locked(EventKind.CHAIN_CYCLE_COMPLETED, task)
+            if delay is not None:
+                if final_stage:
+                    chain._completed_cycles += 1
+                chain._index = (chain._index + 1) % len(chain.stages)
+                self._enqueue_stage_locked(chain.stages[chain._index].task, delay)
+                return
+            self._queue_event_locked(EventKind.CHAIN_COMPLETED, task)
+            if final_stage:
+                chain._completed_cycles += 1
+        elif status is TaskStatus.FAILED:
+            chain._failure = self._failures[task]
+            self._queue_event_locked(EventKind.CHAIN_FAILED, task, error=chain._failure.error)
+        else:
+            self._queue_event_locked(EventKind.CHAIN_CANCELLED, task)
+        chain._status = status
+        chain._index = None
+        for stage in chain.stages:
+            self._chains.pop(stage.task, None)
+
     def submit(self, task: Task) -> Task:
         """Request an immediate execution of ``task``.
 
@@ -319,6 +395,7 @@ class Scheduler:
         """
         logger.info("task requested task=%s priority=%d trigger=submit", task.name, task.priority)
         with self._condition:
+            self._require_unreserved_locked(task)
             self._statuses[task] = TaskStatus.PENDING
             self._request_task_locked(task)
             self._condition.notify_all()
@@ -377,6 +454,7 @@ class Scheduler:
             if task not in self._cancelled:
                 # A running handler reports its cancellation after its tick finishes.
                 self._queue_event_locked(EventKind.TASK_CANCELLED, task)
+                self._finish_chain_locked(task, TaskStatus.CANCELLED)
         self._recurring_intervals.pop(task, None)
         self._condition.notify_all()
         return active
@@ -412,6 +490,7 @@ class Scheduler:
         Recurring tasks resume their previous interval; one-shot tasks are submitted immediately.
         """
         with self._condition:
+            self._require_unreserved_locked(task)
             self._failures.pop(task, None)
             self._statuses[task] = TaskStatus.PENDING
             self._attempts[task] = 0
@@ -451,8 +530,9 @@ class Scheduler:
             delay,
         )
         with self._condition:
+            self._require_unreserved_locked(task)
             self._statuses[task] = TaskStatus.PENDING
-        self._add_schedule(task, monotonic() + delay / 1000, trigger="after")
+            self._add_schedule(task, monotonic() + delay / 1000, trigger="after")
         return task
 
     def at(self, task: Task, *, when: datetime) -> Task:
@@ -470,8 +550,9 @@ class Scheduler:
             when.isoformat(),
         )
         with self._condition:
+            self._require_unreserved_locked(task)
             self._statuses[task] = TaskStatus.PENDING
-        self._add_schedule(task, monotonic() + delay, trigger="at")
+            self._add_schedule(task, monotonic() + delay, trigger="at")
         return task
 
     def every(self, task: Task, *, interval: int) -> Task:
@@ -486,6 +567,7 @@ class Scheduler:
 
         # One recurring trigger per task keeps repeated ``every()`` calls idempotent.
         with self._condition:
+            self._require_unreserved_locked(task)
             self._scheduled = [
                 item for item in self._scheduled
                 if not (item[2].task is task and item[2].interval is not None)
@@ -499,15 +581,11 @@ class Scheduler:
             interval,
         )
         with self._condition:
+            self._require_unreserved_locked(task)
             self._recurring_intervals[task] = interval
             self._statuses[task] = TaskStatus.PENDING
-        seconds = interval / 1000
-        self._add_schedule(
-            task,
-            monotonic() + seconds,
-            trigger="every",
-            interval=seconds,
-        )
+            seconds = interval / 1000
+            self._add_schedule(task, monotonic() + seconds, trigger="every", interval=seconds)
         return task
 
     def tick(self, task: Task) -> TaskResult:
@@ -541,7 +619,17 @@ class Scheduler:
                 preemption_pending=preemption_pending,
             )
             guard_started = monotonic()
-            if self._run_guards(task.name, tick, execution):
+            decision = self._run_guards(task.name, tick, execution)
+            with self._condition:
+                if decision is GuardResult.HOLD:
+                    # Include capture and guard work, even on the first held frame.
+                    execution._guard_held = True
+                    execution.suspend_timeout(tick_started)
+                elif execution._guard_held:
+                    execution._guard_held = False
+                    if not self._paused and not self._stop_requested:
+                        execution.resume_timeout(monotonic())
+            if decision is not GuardResult.IGNORE:
                 self._check_timeout(task, execution)
                 guard_elapsed_ms = (monotonic() - guard_started) * 1000
                 tick_elapsed_ms = (monotonic() - tick_started) * 1000
@@ -598,15 +686,15 @@ class Scheduler:
         task_name: str | None,
         tick: Tick,
         execution: ExecutionContext,
-    ) -> bool:
+    ) -> GuardResult:
         """Run the guards in scope for ``task_name`` (``None`` during idle watch) by priority.
 
-        Report whether one handled the tick.
+        Return the first decision that consumes the frame.
         """
         with self._condition:
             guards = tuple(guard for guard in self._guards if guard.applies_to(task_name))
         if not guards:
-            return False
+            return GuardResult.IGNORE
 
         checked: list[Guard] = []
         now = monotonic()
@@ -661,12 +749,12 @@ class Scheduler:
             self._emit(
                 EventKind.GUARD_HANDLED, task_name=task_name, guard_name=guard.name,
             )
-            return True
+            return decision
 
         with self._condition:
             for guard in checked:
                 self._guard_streaks[guard] = 0
-        return False
+        return GuardResult.IGNORE
 
     def _guard_abort(
         self, task_name: str | None, guard: Guard, *, reason: str = "", data: Any = None,
@@ -704,12 +792,12 @@ class Scheduler:
                 f"{stalled_ms:.1f} ms (stall_timeout {task.stall_timeout} ms)"
             )
 
-    @staticmethod
-    def _check_timeout(task: Task, execution: ExecutionContext) -> None:
-        if task.timeout is None:
-            return
+    def _check_timeout(self, task: Task, execution: ExecutionContext) -> None:
         elapsed_ms = execution.elapsed_ms(monotonic())
-        if elapsed_ms > task.timeout:
+        chain = self._chains.get(task)
+        if chain is not None and chain.timeout is not None and chain._spent_ms + elapsed_ms >= chain.timeout:
+            raise ChainTimeoutError(f"Chain {chain.name!r} exceeded timeout {chain.timeout} ms at {task.name!r}")
+        if task.timeout is not None and elapsed_ms > task.timeout:
             raise TaskTimeoutError(
                 f"Task {task.name!r} exceeded timeout {task.timeout} ms "
                 f"after {elapsed_ms:.1f} ms"
@@ -774,6 +862,10 @@ class Scheduler:
                             attempt=self._attempts.pop(task, 0),
                         ),
                     )
+                    if task in self._cancelled:
+                        self._finish_cancelled_locked(task, execution, error=None)
+                        delay = 0
+                        continue
                     if self._paused:
                         execution.suspend_timeout(monotonic())
                     else:
@@ -781,10 +873,19 @@ class Scheduler:
                     self._statuses[task] = TaskStatus.RUNNING
 
                 step_delay: int | None = None
+                next_stage_delay: int | None = None
+                advancing = False
                 try:
                     result = self._tick(task, execution)
                     if isinstance(result, TaskStep):
                         step_delay, result = result.delay_ms, result.result
+                    if result is TaskResult.DONE:
+                        with self._condition:
+                            chain = self._chains.get(task) if task not in self._cancelled else None
+                        if chain is not None:
+                            advancing = True
+                            next_stage_delay = chain._next_delay()
+                            self._check_timeout(task, execution)
                 except Exception as exc:
                     with self._condition:
                         if task in self._cancelled:
@@ -793,7 +894,7 @@ class Scheduler:
                             self._finish_cancelled_locked(task, execution, error=exc)
                             terminal = False
                         else:
-                            terminal = self._handle_failure_locked(task, execution, exc)
+                            terminal = self._handle_failure_locked(task, execution, exc, advancing=advancing)
                         self._condition.notify_all()
                     self._dispatch_events()
                     if terminal:
@@ -826,6 +927,9 @@ class Scheduler:
                         self._release_pending_locked(task)
                         if any(item[2].task is task for item in self._scheduled) or self._task_active_locked(task):
                             self._statuses[task] = TaskStatus.PENDING
+                        if chain := self._chains.get(task):
+                            chain._spent_ms += execution.elapsed_ms(monotonic())
+                            self._finish_chain_locked(task, TaskStatus.DONE, delay=next_stage_delay)
                         delay = 0
                     elif self._current is task:
                         self._statuses[task] = (
@@ -841,6 +945,11 @@ class Scheduler:
         finally:
             with self._condition:
                 self._running = False
+                if self._current in self._cancelled:
+                    cancelled_task = self._current
+                    assert cancelled_task is not None
+                    execution = self._executions.get(cancelled_task) or ExecutionContext(cancelled_task.name)
+                    self._finish_cancelled_locked(cancelled_task, execution, error=None)
                 self._paused = False
                 self._stop_requested = False
                 self._condition.notify_all()
@@ -968,6 +1077,13 @@ class Scheduler:
                 if self._scheduled:
                     until_scheduled = max(0.0, self._scheduled[0][0] - now)
                     remaining = min(remaining, until_scheduled)
+                chain = self._chains.get(self._current)
+                execution = self._executions.get(self._current)
+                if chain and chain.timeout is not None and execution and not execution._guard_held:
+                    budget_ms = chain.timeout - chain._spent_ms - execution.elapsed_ms(now)
+                    if budget_ms <= 0:
+                        return self._current
+                    remaining = min(remaining, budget_ms / 1000)
                 if deadline is not None:
                     remaining = min(remaining, max(0.0, deadline - now))
 
@@ -1117,6 +1233,8 @@ class Scheduler:
         task: Task,
         execution: ExecutionContext,
         error: BaseException,
+        *,
+        advancing: bool = False,
     ) -> bool:
         """Record a failed tick; return whether the failure is terminal."""
         if self._current is task:
@@ -1125,7 +1243,9 @@ class Scheduler:
         self._discard_execution_locked(task)
         next_attempt = execution.attempt + 1
         # A guard verdict describes the global UI, so running the same task again cannot fix it.
-        retryable = not isinstance(error, (GuardAbortError, GuardLoopError))
+        if chain := self._chains.get(task):
+            chain._spent_ms += execution.elapsed_ms(monotonic())
+        retryable = not advancing and not isinstance(error, (GuardAbortError, GuardLoopError, ChainTimeoutError))
         if retryable and next_attempt <= task.retries:
             self._attempts[task] = next_attempt
             self._statuses[task] = TaskStatus.PENDING
@@ -1153,6 +1273,7 @@ class Scheduler:
         )
         self._statuses[task] = TaskStatus.FAILED
         self._queue_event_locked(EventKind.TASK_FAILED, task, error=error)
+        self._finish_chain_locked(task, TaskStatus.FAILED)
         self._record_summary_locked(
             task,
             execution,
@@ -1188,6 +1309,7 @@ class Scheduler:
         self._discard_execution_locked(task)
         self._pending.discard(task)
         self._queue_event_locked(EventKind.TASK_CANCELLED, task, error=error)
+        self._finish_chain_locked(task, TaskStatus.CANCELLED)
         if task in self._forgotten:
             self._purge_locked(task)
             return

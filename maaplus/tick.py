@@ -8,7 +8,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, TypeVar, cast
 
 from .geometry import PathInterpolator, Point, PointResolver, Rect
-from .locator import _RECOGNITION_TYPES, Locator
+from .locator import _LOCATOR_TYPES, Locator
 from .runtime import MatchResult, Runtime
 from .timing import Timing, resolve as resolve_timing
 
@@ -18,7 +18,6 @@ if TYPE_CHECKING:
     from .task import ExecutionContext
 
 StateT = TypeVar("StateT")
-_LOCATOR_TYPES = tuple(_RECOGNITION_TYPES)
 # Namespace for cooldown keys derived from an object's identity.
 _BY_IDENTITY = object()
 
@@ -93,7 +92,7 @@ class Tick:
         object.__setattr__(self, "_active", active)
 
     def elapsed_ms(self) -> float:
-        """Milliseconds this execution has run, excluding scheduler pauses and preemption.
+        """Milliseconds this execution has run, excluding pauses, preemption and guard holds.
 
         Record ``start = tick.elapsed_ms()`` and compare later readings against it to time a
         phase without counting time the task did not own the UI.
@@ -150,6 +149,22 @@ class Tick:
                 return None
             results.append(result)
         return tuple(results)
+
+    def click_on(
+        self, locator: Locator, *, cooldown: Timing | timedelta = 0, target: Rect | None = None,
+    ) -> bool:
+        """Click a hit when ready. Return True only when input was sent."""
+        return Button(locator, target, cooldown).press(self, self.match(locator))
+
+    def click_first(
+        self, *locators: Locator, cooldown: Timing | timedelta = 0, target: Rect | None = None,
+    ) -> bool:
+        """Act on the first visible locator. A cooling hit still blocks lower priorities."""
+        found = self.match_any(*locators)
+        if found is None:
+            return False
+        locator, result = found
+        return Button(locator, target, cooldown).press(self, result)
 
     def cooldown(
         self, key: object, delay: Timing | timedelta | Sequence[Timing | timedelta],
@@ -219,3 +234,22 @@ class Tick:
     ) -> bool:
         self._mark_active()
         return self.runtime.swipe(points, duration, interpolation=interpolation)
+
+
+@dataclass(frozen=True, slots=True)
+class Button:
+    """A locator, optional fixed click area and per-execution action cooldown."""
+
+    locator: Locator
+    target: Rect | None = None
+    cooldown_ms: Timing | timedelta = 0
+
+    def press(self, tick: Tick, result: MatchResult) -> bool:
+        if not result or not tick.cooldown(self.locator, self.cooldown_ms):
+            return False
+        if self.target is None:
+            if not result.click():
+                raise RuntimeError("Matched button has no clickable box")
+        else:
+            tick.click_area(self.target)
+        return True

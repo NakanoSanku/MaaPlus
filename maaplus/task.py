@@ -87,6 +87,7 @@ class ExecutionContext:
     route_started_ms: float | None = None
     excluded_seconds: float = field(default=0.0, init=False, repr=False)
     _excluded_since: float | None = field(default=None, init=False, repr=False)
+    _guard_held: bool = field(default=False, init=False, repr=False)
     _cooldowns: dict[object, _Cooldown] = field(default_factory=dict, init=False, repr=False)
     # One object per state factory, created on first use; see ``state_of()``.
     _state: dict[object, Any] = field(default_factory=dict, init=False, repr=False)
@@ -112,17 +113,17 @@ class ExecutionContext:
 
     def suspend_timeout(self, now: float) -> None:
         """Exclude time until this execution owns the UI again."""
-        if self._excluded_since is None:
+        if self._excluded_since is None or now < self._excluded_since:
             self._excluded_since = now
 
     def resume_timeout(self, now: float) -> None:
         """Finish a suspended interval without changing the start timestamp."""
-        if self._excluded_since is not None:
+        if self._excluded_since is not None and not self._guard_held:
             self.excluded_seconds += now - self._excluded_since
             self._excluded_since = None
 
     def elapsed_ms(self, now: float) -> float:
-        """Return execution time excluding preemption and scheduler pauses."""
+        """Return execution time excluding preemption, scheduler pauses and guard holds."""
         end = now if self._excluded_since is None else self._excluded_since
         return (end - self.started_monotonic - self.excluded_seconds) * 1000
 
