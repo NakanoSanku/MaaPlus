@@ -18,7 +18,7 @@ from .instances import (
 from .locator import FrameMatcher, Locator, UI, locator_name
 from .log import InstanceLogFilter, current_instance
 from .routing import GraphNavigator, NavigationError, NavigationState, Navigator, RoutedTaskHandler, routed
-from .runtime import MatchResult, Runtime
+from .runtime import MaaRuntimeError, MatchResult, Runtime
 from .scheduler import Scheduler
 from .task import (
     ExecutionContext,
@@ -35,7 +35,7 @@ from .task import (
 from .tick import Button, Tick
 from .timing import Timing, TimingResolver
 
-__version__ = "1.5.0"
+__version__ = "1.5.1"
 
 CONTINUE = TaskResult.CONTINUE
 YIELD = TaskResult.YIELD
@@ -72,6 +72,7 @@ __all__ = [
     "Locator",
     "UI",
     "locator_name",
+    "MaaRuntimeError",
     "MatchResult",
     "NavigationError",
     "GraphNavigator",

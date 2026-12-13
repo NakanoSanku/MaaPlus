@@ -4,8 +4,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
+from maa.pipeline import JDirectHit
 
-from maaplus import Debug, Runtime, Tick, UI, locator_name
+from maaplus import Debug, MaaRuntimeError, Runtime, Tick, UI, locator_name
 from maaplus.vision import PixelPattern
 
 
@@ -56,10 +57,31 @@ class RuntimeTests(unittest.TestCase):
             with self.subTest(samples=samples, tolerance=tolerance), self.assertRaises(ValueError):
                 PixelPattern((0, 0, 1, 1), samples, tolerance)
 
+    def test_failed_capture_or_touch_is_distinguishable_from_a_task_error(self):
+        self.assertTrue(issubclass(MaaRuntimeError, RuntimeError))
+        self.controller.post_screencap.return_value.wait.return_value.succeeded = False
+        with self.assertRaises(MaaRuntimeError):
+            self.runtime.screenshot()
+        self.controller.post_touch_down.return_value.wait.return_value.succeeded = False
+        with self.assertRaises(MaaRuntimeError):
+            self.runtime.click((3, 4), duration=0)
+        self.controller.post_touch_up.assert_not_called()
+
+    def test_failed_recognition_and_a_successful_miss_have_different_outcomes(self):
+        job = self.tasker.post_recognition.return_value.wait.return_value
+        for succeeded, detail in ((False, None), (True, None), (True, SimpleNamespace(nodes=[]))):
+            with self.subTest(succeeded=succeeded, detail=detail):
+                job.succeeded, job.get.return_value = succeeded, detail
+                with self.assertRaises(MaaRuntimeError):
+                    self.runtime.match(JDirectHit(), self.frame)
+        miss = SimpleNamespace(hit=False, box=None)
+        job.get.return_value = SimpleNamespace(nodes=[SimpleNamespace(recognition=miss)])
+        self.assertFalse(self.runtime.match(JDirectHit(), self.frame))
+
     def test_replace_commits_after_bind_and_closes_previous_once(self):
         replacement = Mock()
         self.tasker.bind.side_effect = [False, True, True]
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(MaaRuntimeError):
             self.runtime.replace_controller(replacement)
         self.assertIs(self.controller, self.runtime.controller)
         self.controller.close.assert_not_called()
@@ -78,7 +100,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(tick.active)
         self.controller.post_input_text.assert_called_once_with("test")
         self.controller.post_input_text.return_value.wait.return_value.succeeded = False
-        with self.assertRaises(RuntimeError) as failed:
+        with self.assertRaises(MaaRuntimeError) as failed:
             tick.input_text("private text")
         self.assertNotIn("private text", str(failed.exception))
 
@@ -86,7 +108,7 @@ class RuntimeTests(unittest.TestCase):
         job = self.controller.post_stop_app.return_value
         self.assertIs(job, self.runtime.post_stop_app("app"))
         job.wait.return_value = SimpleNamespace(succeeded=False)
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(MaaRuntimeError):
             self.runtime.stop_app("app")
         self.runtime.start_app("app")
         self.controller.post_start_app.assert_called_once_with("app")

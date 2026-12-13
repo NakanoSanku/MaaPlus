@@ -25,6 +25,10 @@ recognition_logger = get_logger(f"{__name__}.recognition")
 controller_logger = get_logger(f"{__name__}.controller")
 
 
+class MaaRuntimeError(RuntimeError):
+    """A runtime operation failed, as distinct from a normal recognition miss or a task error."""
+
+
 def _result_attribute(result: Any, name: str) -> Any:
     try:
         return getattr(result, name, None)
@@ -191,7 +195,7 @@ class Runtime:
         elapsed_ms = (time.perf_counter() - started) * 1000
         if not job.succeeded:
             logger.error("screenshot failed elapsed_ms=%.1f", elapsed_ms)
-            raise RuntimeError("MaaFramework screencap failed")
+            raise MaaRuntimeError("MaaFramework screencap failed")
 
         image = job.get()
         logger.debug("screenshot captured elapsed_ms=%.1f", elapsed_ms)
@@ -204,7 +208,7 @@ class Runtime:
         a shared controller. Native bindings without close() release on garbage collection.
         """
         if self._closed:
-            raise RuntimeError("Runtime is closed")
+            raise MaaRuntimeError("Runtime is closed")
         previous = self.controller
         if controller is previous:
             return
@@ -212,7 +216,7 @@ class Runtime:
         if self.resource is not None and callable(bind):
             try:
                 if not bind(self.resource, controller):
-                    raise RuntimeError("Failed to bind the replacement controller to the tasker")
+                    raise MaaRuntimeError("Failed to bind the replacement controller to the tasker")
             except Exception:
                 # Some bindings update their strong references before the native bind.
                 try:
@@ -241,11 +245,11 @@ class Runtime:
 
     def start_app(self, package: str) -> None:
         if not self.post_start_app(package).wait().succeeded:
-            raise RuntimeError(f"MaaFramework failed to start {package!r}")
+            raise MaaRuntimeError(f"MaaFramework failed to start {package!r}")
 
     def stop_app(self, package: str) -> None:
         if not self.post_stop_app(package).wait().succeeded:
-            raise RuntimeError(f"MaaFramework failed to stop {package!r}")
+            raise MaaRuntimeError(f"MaaFramework failed to stop {package!r}")
 
     def match(
         self, locator: Locator, image: numpy.ndarray, *, label: str | None = None
@@ -285,7 +289,7 @@ class Runtime:
                 locator,
                 elapsed_ms,
             )
-            raise RuntimeError(f"MaaFramework recognition failed: {locator!r}")
+            raise MaaRuntimeError(f"MaaFramework recognition failed: {locator!r}")
 
         task_detail = job.get()
         if task_detail is None:
@@ -294,7 +298,7 @@ class Runtime:
                 type_name,
                 locator,
             )
-            raise RuntimeError("MaaFramework recognition returned no task detail")
+            raise MaaRuntimeError("MaaFramework recognition returned no task detail")
 
         recognition = next(
             (node.recognition for node in reversed(task_detail.nodes) if node.recognition is not None),
@@ -306,7 +310,7 @@ class Runtime:
                 type_name,
                 locator,
             )
-            raise RuntimeError("MaaFramework recognition returned no recognition detail")
+            raise MaaRuntimeError("MaaFramework recognition returned no recognition detail")
 
         return MatchResult(recognition, self.click_area)
 
@@ -328,7 +332,7 @@ class Runtime:
         """Send a platform key code, using the same pacing as touch actions."""
         self._wait_action_interval()
         if not self.controller.post_click_key(key).wait().succeeded:
-            raise RuntimeError(f"MaaFramework key press failed for key {key}")
+            raise MaaRuntimeError(f"MaaFramework key press failed for key {key}")
         self._last_input_end = time.monotonic()
         self._last_point = None
 
@@ -336,7 +340,7 @@ class Runtime:
         """Type into the focused control without including its contents in logs."""
         self._wait_action_interval()
         if not self.controller.post_input_text(text).wait().succeeded:
-            raise RuntimeError("MaaFramework text input failed")
+            raise MaaRuntimeError("MaaFramework text input failed")
         self._last_input_end = time.monotonic()
         self._last_point = None
 
@@ -469,20 +473,20 @@ class Runtime:
         job = self.controller.post_touch_down(x, y).wait()
         if not job.succeeded:
             controller_logger.error("touch down failed point=%s", point)
-            raise RuntimeError(f"MaaFramework touch down failed at ({x}, {y})")
+            raise MaaRuntimeError(f"MaaFramework touch down failed at ({x}, {y})")
 
     def _touch_move(self, point: Point) -> None:
         x, y = point
         job = self.controller.post_touch_move(x, y).wait()
         if not job.succeeded:
             controller_logger.error("touch move failed point=%s", point)
-            raise RuntimeError(f"MaaFramework touch move failed at ({x}, {y})")
+            raise MaaRuntimeError(f"MaaFramework touch move failed at ({x}, {y})")
 
     def _touch_up(self) -> None:
         job = self.controller.post_touch_up().wait()
         if not job.succeeded:
             controller_logger.error("touch up failed")
-            raise RuntimeError("MaaFramework touch up failed")
+            raise MaaRuntimeError("MaaFramework touch up failed")
 
     def stop(self) -> None:
         if self._closed:
@@ -493,7 +497,7 @@ class Runtime:
         job = self.tasker.post_stop().wait()
         if not job.succeeded:
             logger.error("tasker stop failed")
-            raise RuntimeError("MaaFramework tasker stop failed")
+            raise MaaRuntimeError("MaaFramework tasker stop failed")
         logger.info("tasker stopped")
 
     def close(self) -> None:
