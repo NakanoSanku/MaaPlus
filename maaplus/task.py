@@ -35,6 +35,12 @@ class TaskResult(Enum):
             raise ValueError("DONE.after() is invalid: a finished task has no next tick")
         return TaskStep(self, resolve_timing(delay, name="delay"))
 
+    def wait(self, delay: Timing | timedelta = 0) -> TaskStep:
+        """Return this result as an intentional wait that does not trip ``stall_timeout``."""
+        if self is TaskResult.DONE:
+            raise ValueError("DONE.wait() is invalid: a finished task has no next tick")
+        return TaskStep(self, resolve_timing(delay, name="delay"), waiting=True)
+
 
 @dataclass(frozen=True, slots=True)
 class TaskStep:
@@ -42,6 +48,7 @@ class TaskStep:
 
     result: TaskResult
     delay_ms: int
+    waiting: bool = False
 
     def __post_init__(self) -> None:
         if self.result not in (TaskResult.CONTINUE, TaskResult.YIELD):
@@ -89,6 +96,9 @@ class ExecutionContext:
     _excluded_since: float | None = field(default=None, init=False, repr=False)
     _guard_held: bool = field(default=False, init=False, repr=False)
     _cooldowns: dict[object, _Cooldown] = field(default_factory=dict, init=False, repr=False)
+    _wall_cooldowns: dict[object, _Cooldown] = field(default_factory=dict, init=False, repr=False)
+    _steady: dict[object, tuple[Any, int]] = field(default_factory=dict, init=False, repr=False)
+    _sustained: dict[object, float] = field(default_factory=dict, init=False, repr=False)
     # One object per state factory, created on first use; see ``state_of()``.
     _state: dict[object, Any] = field(default_factory=dict, init=False, repr=False)
     # Execution-clock time of the first tick in the current run of ticks without activity.
@@ -135,7 +145,41 @@ class ExecutionContext:
         # The screen may have changed while another owner had the UI, so earlier
         # action pacing no longer describes it.
         self._cooldowns.clear()
+        self._wall_cooldowns.clear()
+        self._steady.clear()
+        self._sustained.clear()
         self.stall_since_ms = None
+
+
+@dataclass(slots=True)
+class PhaseState:
+    """Reusable per-execution phase tracker built on ``tick.elapsed_ms()``."""
+
+    phase: Any = None
+    phase_started_ms: float = 0.0
+    last_progress_ms: float = 0.0
+
+    def enter(self, phase: Any, tick: Tick) -> None:
+        now = tick.elapsed_ms()
+        self.phase = phase
+        self.phase_started_ms = now
+        self.last_progress_ms = now
+        self.on_enter(phase, tick)
+
+    def on_enter(self, phase: Any, tick: Tick) -> None:
+        """Override in subclasses to clear per-phase scratch fields on entry."""
+
+    def progressed(self, tick: Tick) -> None:
+        self.last_progress_ms = tick.elapsed_ms()
+
+    def elapsed_ms(self, tick: Tick) -> float:
+        return tick.elapsed_ms() - self.phase_started_ms
+
+    def idle_ms(self, tick: Tick) -> float:
+        return tick.elapsed_ms() - self.last_progress_ms
+
+    def timed_out(self, tick: Tick, limit_ms: float) -> bool:
+        return self.idle_ms(tick) >= limit_ms
 
 
 @dataclass(frozen=True, slots=True)

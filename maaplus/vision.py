@@ -1,8 +1,11 @@
-"""Optional relative color matching on a single BGR frame."""
+"""Optional local color and fast single-hit template matching on a BGR frame."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
+from math import sqrt
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -85,3 +88,101 @@ class PixelPattern:
             nearby = np.all(np.abs(pixels - expected_bgr) <= self.tolerance, axis=1)
             rows, columns = rows[nearby], columns[nearby]
         return (left + int(columns[0]), top + int(rows[0])) if rows.size else None
+
+
+def _cv2():
+    try:
+        import cv2
+    except ImportError as exc:
+        raise RuntimeError(
+            "TemplatePresence requires opencv-python (or opencv-python-headless)"
+        ) from exc
+    return cv2
+
+
+def _lightness(image: np.ndarray) -> np.ndarray:
+    cv2 = _cv2()
+    # Keep the projection linear. Rounding to 8 bits can hide low-contrast hits.
+    return cv2.cvtColor(image.astype(np.float32), cv2.COLOR_BGR2GRAY)
+
+
+@lru_cache(maxsize=256)
+def _load_template(path_str: str, threshold: float):
+    cv2 = _cv2()
+    raw = Path(path_str).read_bytes()
+    pixels = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+    if pixels is None:
+        raise ValueError(f"Could not decode template image: {path_str}")
+    gray = _lightness(pixels)
+    # Bound BGR normalized correlation before the much costlier color pass:
+    # with p of centered template energy in the gray projection, Cauchy-Schwarz
+    # gives color_score^2 <= (1 - p) + p * max(gray_score, 0)^2.
+    axis_energy = 0.114**2 + 0.587**2 + 0.299**2
+    total = float(pixels.var(axis=(0, 1)).sum())
+    projected = float(gray.var()) / (axis_energy * total) if total else 0.0
+    cutoff = sqrt(max(0.0, 1.0 - (1.0 - threshold**2) / projected)) if projected else 0.0
+    return pixels, gray, cutoff - 0.02  # Margin for OpenCV floating-point error.
+
+
+@dataclass(frozen=True, slots=True)
+class TemplatePresence:
+    """Fast single-hit local BGR template matcher with gray-projection pre-filtering.
+
+    Conforms to ``FrameMatcher`` so hits participate in ``Tick.match()`` caching, ``tick.active``,
+    locator-bound cooldown resets, and ``Debug`` overlays. Keep multi-hit matching on MaaFramework.
+    """
+
+    template: tuple[str, ...]
+    threshold: float
+    roi: Rect = (0, 0, 1280, 720)
+    root: Path | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.template, str):
+            object.__setattr__(self, "template", (self.template,))
+        if not self.template:
+            raise ValueError("template must contain at least one path")
+        if not 0.0 < self.threshold <= 1.0:
+            raise ValueError("threshold must be in (0, 1]")
+        if len(self.roi) != 4 or any(type(v) is not int for v in self.roi) or min(self.roi[2:]) <= 0:
+            raise ValueError("roi must be an integer rectangle of positive size")
+        if self.root is not None and not isinstance(self.root, Path):
+            object.__setattr__(self, "root", Path(self.root))
+
+    def _resolve_path(self, rel: str) -> str:
+        path = Path(rel)
+        if not path.is_absolute() and self.root is not None:
+            path = self.root / path
+        return str(path)
+
+    def match_frame(self, image: np.ndarray) -> Rect | None:
+        cv2 = _cv2()
+        x, y, width, height = self.roi
+        frame_h, frame_w = image.shape[:2]
+        left = max(0, x)
+        top = max(0, y)
+        right = min(frame_w, x + width)
+        bottom = min(frame_h, y + height)
+        if right <= left or bottom <= top:
+            return None
+        base_area = image[top:bottom, left:right]
+        for rel in self.template:
+            pixels, gray, cutoff = _load_template(self._resolve_path(rel), self.threshold)
+            h, w = gray.shape
+            if base_area.shape[0] < h or base_area.shape[1] < w:
+                continue
+            area = base_area
+            ox, oy = left, top
+            if cutoff > 0 and (right - left) * (bottom - top) >= 20_000:
+                scores = cv2.matchTemplate(_lightness(area), gray, cv2.TM_CCOEFF_NORMED)
+                bx, by, cols, rows = cv2.boundingRect((scores >= cutoff).view(np.uint8))
+                if not cols:
+                    continue
+                area = area[by:by + rows + h - 1, bx:bx + cols + w - 1]
+                ox += bx
+                oy += by
+            scores = cv2.matchTemplate(area, pixels, cv2.TM_CCOEFF_NORMED)
+            _, best, _, (dx, dy) = cv2.minMaxLoc(scores)
+            if best >= self.threshold:
+                return (ox + dx, oy + dy, w, h)
+        return None

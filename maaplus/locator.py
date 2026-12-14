@@ -60,14 +60,28 @@ def locator_name(locator: Locator) -> str | None:
     return None if registered is None else registered[1]
 
 
+def _register_locator(value: Any, name: str) -> None:
+    if isinstance(value, _LOCATOR_TYPES):
+        _NAMES.setdefault(id(value), (value, name))
+        return
+    inner = getattr(value, "locator", None)
+    if isinstance(inner, _LOCATOR_TYPES):
+        _NAMES.setdefault(id(inner), (inner, name))
+        return
+    if isinstance(value, (tuple, list)):
+        for index, item in enumerate(value):
+            _register_locator(item, f"{name}[{index}]")
+
+
 class UI:
     """Optional namespace that names recognition parameters without changing them."""
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        for attribute, locator in vars(cls).items():
-            if isinstance(locator, _LOCATOR_TYPES):
-                _NAMES.setdefault(id(locator), (locator, f"{cls.__name__}.{attribute}"))
+        for attribute, value in vars(cls).items():
+            if attribute.startswith("__"):
+                continue
+            _register_locator(value, f"{cls.__name__}.{attribute}")
 
     @classmethod
     def locators(cls) -> dict[str, Locator]:

@@ -16,8 +16,12 @@ class EventKind(Enum):
     TASK_COMPLETED = auto()
     TASK_FAILED = auto()
     TASK_CANCELLED = auto()
+    TASK_PROGRESS = auto()
     GUARD_HANDLED = auto()
+    GUARD_HELD = auto()
     GUARD_ABORTED = auto()
+    SCHEDULER_PAUSED = auto()
+    SCHEDULER_RESUMED = auto()
     CHAIN_STARTED = auto()
     CHAIN_CYCLE_COMPLETED = auto()
     CHAIN_COMPLETED = auto()
@@ -45,6 +49,9 @@ class SchedulerEvent:
     chain_name: str | None = None
     cycle: int | None = None        # one-based, on chain and stage lifecycle events
     stage_index: int | None = None  # zero-based, distinguishes repeated stage handles
+    completed: int | None = None    # TASK_PROGRESS: confirmed units completed
+    total: int | None = None        # TASK_PROGRESS: optional target total
+    message: str = ""               # TASK_PROGRESS: optional human-readable progress text
 
 
 EventListener: TypeAlias = Callable[[SchedulerEvent], None]

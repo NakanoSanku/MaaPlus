@@ -16,13 +16,14 @@ from .instances import (
     InstanceState,
 )
 from .locator import FrameMatcher, Locator, UI, locator_name
-from .log import InstanceLogFilter, current_instance
+from .log import InstanceLogFilter, current_instance, instance_context
 from .routing import GraphNavigator, NavigationError, NavigationState, Navigator, RoutedTaskHandler, routed
-from .runtime import MaaRuntimeError, MatchResult, Runtime
+from .runtime import MaaRuntimeError, MatchItem, MatchResult, Runtime
 from .scheduler import Scheduler
 from .task import (
     ExecutionContext,
     ExecutionSummary,
+    PhaseState,
     Task,
     TaskFailure,
     TaskFailedError,
@@ -32,10 +33,10 @@ from .task import (
     TaskStep,
     TaskTimeoutError,
 )
-from .tick import Button, Tick
+from .tick import Button, ClickStatus, Tick
 from .timing import Timing, TimingResolver
 
-__version__ = "1.5.1"
+__version__ = "1.6.0"
 
 CONTINUE = TaskResult.CONTINUE
 YIELD = TaskResult.YIELD
@@ -47,6 +48,7 @@ __all__ = [
     "Button",
     "ChainTimeoutError",
     "ClickConfig",
+    "ClickStatus",
     "CONTINUE",
     "Debug",
     "Guard",
@@ -73,12 +75,14 @@ __all__ = [
     "UI",
     "locator_name",
     "MaaRuntimeError",
+    "MatchItem",
     "MatchResult",
     "NavigationError",
     "GraphNavigator",
     "NavigationState",
     "Navigator",
     "PathInterpolator",
+    "PhaseState",
     "Point",
     "PointResolver",
     "Rect",
@@ -103,6 +107,7 @@ __all__ = [
     "YIELD",
     "__version__",
     "current_instance",
+    "instance_context",
     "path",
     "point",
     "routed",

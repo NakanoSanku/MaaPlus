@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import time
-from math import hypot
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import timedelta
+from math import hypot
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, cast
 
@@ -12,7 +13,7 @@ from .geometry import PathInterpolator, Point, PointResolver, Rect
 from .interaction import InteractionConfig
 from .locator import FrameMatcher, Locator, locator_name, recognition_type
 from .log import get_logger
-from .timing import Timing, resolve as resolve_timing
+from .timing import Timing, milliseconds, resolve as resolve_timing
 
 if TYPE_CHECKING:
     import numpy
@@ -34,6 +35,15 @@ def _result_attribute(result: Any, name: str) -> Any:
         return getattr(result, name, None)
     except Exception:
         return None
+
+
+@dataclass(frozen=True, slots=True)
+class MatchItem:
+    """One paired filtered recognition entry."""
+
+    box: Rect | None
+    text: str | None = None
+    score: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +123,33 @@ class MatchResult:
             if isinstance(text := _result_attribute(result, "text"), str)
         )
 
+    @property
+    def items(self) -> tuple[MatchItem, ...]:
+        """Paired ``(box, text, score)`` entries from filtered results or a frame matcher."""
+        if isinstance(self.detail, _FrameDetail):
+            return () if self.detail.box is None else (MatchItem(self.detail.box),)
+        items: list[MatchItem] = []
+        for result in self._filtered():
+            raw_box = _result_attribute(result, "box")
+            box: Rect | None = None
+            if raw_box is not None:
+                try:
+                    candidate = tuple(raw_box)
+                    if len(candidate) == 4:
+                        box = cast(Rect, candidate)
+                except Exception:
+                    box = None
+            raw_text = _result_attribute(result, "text")
+            text = raw_text if isinstance(raw_text, str) else None
+            raw_score = _result_attribute(result, "score")
+            score = (
+                float(raw_score)
+                if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool)
+                else None
+            )
+            items.append(MatchItem(box=box, text=text, score=score))
+        return tuple(items)
+
     def __bool__(self) -> bool:
         return self.hit
 
@@ -137,6 +174,7 @@ class Runtime:
 
     __slots__ = (
         "tasker", "controller", "resource", "interaction", "debug", "on_screencap_error",
+        "screencap_timeout", "on_frame", "input_gate",
         "_last_input_end", "_last_point", "_closed",
     )
 
@@ -149,6 +187,9 @@ class Runtime:
         interaction: InteractionConfig | None = None,
         debug: Debug | None = None,
         on_screencap_error: Callable[[Runtime, Exception], bool] | None = None,
+        screencap_timeout: int | timedelta | None = None,
+        on_frame: Callable[[Any], None] | None = None,
+        input_gate: Callable[[], bool] | None = None,
     ) -> None:
         self.tasker = tasker
         self.controller = controller
@@ -156,9 +197,53 @@ class Runtime:
         self.interaction = interaction or InteractionConfig()
         self.debug = debug
         self.on_screencap_error = on_screencap_error
+        self.screencap_timeout: int | None = (
+            None if screencap_timeout is None
+            else milliseconds(screencap_timeout, name="screencap_timeout", positive=True)
+        )
+        self.on_frame = on_frame
+        self.input_gate = input_gate
         self._last_input_end: float | None = None
         self._last_point: Point | None = None
         self._closed = False
+
+    @classmethod
+    def from_maa(
+        cls,
+        *,
+        tasker: Any,
+        controller: Any,
+        resource: Any,
+        bind: bool = True,
+        interaction: InteractionConfig | None = None,
+        debug: Debug | None = None,
+        on_screencap_error: Callable[[Runtime, Exception], bool] | None = None,
+        screencap_timeout: int | timedelta | None = None,
+        on_frame: Callable[[Any], None] | None = None,
+        input_gate: Callable[[], bool] | None = None,
+    ) -> Runtime:
+        """Bind MaaFramework objects and return an owned Runtime."""
+        if bind and not tasker.bind(resource, controller):
+            raise MaaRuntimeError("Failed to bind MaaFramework resource/controller to tasker")
+        if getattr(tasker, "inited", True) is False:
+            raise MaaRuntimeError("MaaFramework tasker is not initialized")
+        return cls(
+            tasker=tasker,
+            controller=controller,
+            resource=resource,
+            interaction=interaction,
+            debug=debug,
+            on_screencap_error=on_screencap_error,
+            screencap_timeout=screencap_timeout,
+            on_frame=on_frame,
+            input_gate=input_gate,
+        )
+
+    def __enter__(self) -> Runtime:
+        return self
+
+    def __exit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> None:
+        self.close()
 
     def screenshot(self) -> numpy.ndarray:
         """Capture a fresh screenshot.
@@ -191,14 +276,36 @@ class Runtime:
 
     def _capture(self) -> numpy.ndarray:
         started = time.perf_counter()
-        job = self.controller.post_screencap().wait()
+        pending = self.controller.post_screencap()
+        if self.screencap_timeout is not None and isinstance(getattr(pending, "done", None), bool):
+            deadline = time.monotonic() + self.screencap_timeout / 1000
+            while not pending.done:
+                if time.monotonic() >= deadline:
+                    elapsed_ms = (time.perf_counter() - started) * 1000
+                    logger.error("screenshot timed out elapsed_ms=%.1f", elapsed_ms)
+                    raise MaaRuntimeError(
+                        f"MaaFramework screencap timed out after {self.screencap_timeout} ms"
+                    )
+                time.sleep(0.002)
+            job = pending
+        else:
+            job = pending.wait()
         elapsed_ms = (time.perf_counter() - started) * 1000
         if not job.succeeded:
             logger.error("screenshot failed elapsed_ms=%.1f", elapsed_ms)
             raise MaaRuntimeError("MaaFramework screencap failed")
 
         image = job.get()
+        if hasattr(image, "ndim") and hasattr(image, "shape") and hasattr(image, "size"):
+            if image.ndim != 3 or image.shape[2] != 3 or not image.size:
+                logger.error("screenshot returned invalid frame shape=%r", getattr(image, "shape", None))
+                raise MaaRuntimeError("MaaFramework returned an invalid screenshot")
         logger.debug("screenshot captured elapsed_ms=%.1f", elapsed_ms)
+        if self.on_frame is not None:
+            try:
+                self.on_frame(image)
+            except Exception:
+                logger.warning("on_frame callback failed", exc_info=True)
         return image
 
     def replace_controller(self, controller: Any, *, close_previous: bool = True) -> None:
@@ -328,9 +435,30 @@ class Runtime:
         if self.debug is not None:
             self.debug.mark(tag, image, label=label)
 
+    def _input_allowed(self) -> bool:
+        gate = self.input_gate
+        return True if gate is None else bool(gate())
+
+    def _sleep_interruptible(self, seconds: float) -> bool:
+        """Sleep up to ``seconds``; return False immediately if ``input_gate`` blocks."""
+        if seconds <= 0:
+            return self._input_allowed()
+        if self.input_gate is None:
+            time.sleep(seconds)
+            return True
+        deadline = time.monotonic() + seconds
+        while True:
+            if not self._input_allowed():
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return True
+            time.sleep(min(remaining, 0.015))
+
     def click_key(self, key: int) -> None:
         """Send a platform key code, using the same pacing as touch actions."""
-        self._wait_action_interval()
+        if not self._wait_action_interval():
+            return
         if not self.controller.post_click_key(key).wait().succeeded:
             raise MaaRuntimeError(f"MaaFramework key press failed for key {key}")
         self._last_input_end = time.monotonic()
@@ -338,7 +466,8 @@ class Runtime:
 
     def input_text(self, text: str) -> None:
         """Type into the focused control without including its contents in logs."""
-        self._wait_action_interval()
+        if not self._wait_action_interval():
+            return
         if not self.controller.post_input_text(text).wait().succeeded:
             raise MaaRuntimeError("MaaFramework text input failed")
         self._last_input_end = time.monotonic()
@@ -375,11 +504,12 @@ class Runtime:
         )
         controller_logger.debug("click point=%s duration_ms=%d", point, duration_ms)
 
-        self._wait_action_interval(point)
+        if not self._wait_action_interval(point):
+            return False
 
         self._touch_down(point)
         try:
-            self._sleep(duration_ms)
+            self._sleep_interruptible(duration_ms / 1000)
         finally:
             self._touch_up()
 
@@ -419,28 +549,33 @@ class Runtime:
             "swipe points=%s path=%s duration_ms=%d", raw_path, resolved_path, duration_ms,
         )
 
-        self._wait_action_interval(resolved_path[0])
+        if not self._wait_action_interval(resolved_path[0]):
+            return False
 
         self._touch_down(resolved_path[0])
         started_at = time.monotonic()
         step_duration = duration_ms / 1000 / (len(resolved_path) - 1)
+        completed = True
 
         try:
             for index, point in enumerate(resolved_path[1:], 1):
                 delay = started_at + step_duration * index - time.monotonic()
-                if delay > 0:
-                    time.sleep(delay)
+                if not self._sleep_interruptible(delay):
+                    completed = False
+                    break
                 self._touch_move(point)
         finally:
             self._touch_up()
 
         self._last_input_end = time.monotonic()
         self._last_point = resolved_path[-1]
-        return True
+        return completed
 
-    def _wait_action_interval(self, next_point: Point | None = None) -> None:
+    def _wait_action_interval(self, next_point: Point | None = None) -> bool:
+        if not self._input_allowed():
+            return False
         if self._last_input_end is None:
-            return
+            return True
 
         # How far the finger travels from where the last action ended, for distance-aware
         # strategies such as ``timing.fitts()``.
@@ -461,7 +596,8 @@ class Runtime:
                 interval_ms,
                 remaining * 1000,
             )
-            time.sleep(remaining)
+            return self._sleep_interruptible(remaining)
+        return self._input_allowed()
 
     @staticmethod
     def _sleep(milliseconds: int) -> None:

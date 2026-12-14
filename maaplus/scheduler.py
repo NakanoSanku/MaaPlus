@@ -142,6 +142,9 @@ class Scheduler:
         guards: Iterable[Guard] | None = None,
         on_event: EventListener | None = None,
         on_screencap_error: Callable[[Runtime, Exception], bool] | None = None,
+        screencap_timeout: int | timedelta | None = None,
+        on_frame: Callable[[Any], None] | None = None,
+        input_gate: Callable[[], bool] | None = None,
     ) -> Scheduler:
         if bind and not tasker.bind(resource, controller):
             raise RuntimeError("Failed to bind MaaFramework resource/controller to tasker")
@@ -157,6 +160,9 @@ class Scheduler:
                 interaction=interaction,
                 debug=debug,
                 on_screencap_error=on_screencap_error,
+                screencap_timeout=screencap_timeout,
+                on_frame=on_frame,
+                input_gate=input_gate,
             ),
             guards=guards,
             on_event=on_event,
@@ -612,17 +618,32 @@ class Scheduler:
         try:
             image = self.runtime.screenshot()
             with self._condition:
+                # If pause or stop arrived during capture, drop this frame instead of
+                # invoking guards or handlers with a misleading preemption signal.
+                if self._paused or self._stop_requested:
+                    return TaskResult.CONTINUE
                 # Read after the capture so the handler sees the latest request, including
                 # a schedule that came due while the screenshot was being taken.
                 self._activate_due_locked()
-                preemption_pending = self._paused or self._stop_requested or (
+                preemption_pending = (
                     bool(self._ready) and self._ready[0][2].priority > task.priority
                 )
+
+            def _report_progress(completed: int, total: int | None, message: str) -> None:
+                self._emit(
+                    EventKind.TASK_PROGRESS,
+                    task=task,
+                    completed=completed,
+                    total=total,
+                    message=message,
+                )
+
             tick = Tick(
                 runtime=self.runtime,
                 image=image,
                 execution=execution,
                 preemption_pending=preemption_pending,
+                _on_progress=_report_progress,
             )
             guard_started = monotonic()
             decision = self._run_guards(task.name, tick, execution)
@@ -753,7 +774,9 @@ class Scheduler:
                 with self._condition:
                     self._guard_cooldowns[guard] = monotonic() + guard.cooldown / 1000
             self._emit(
-                EventKind.GUARD_HANDLED, task_name=task_name, guard_name=guard.name,
+                EventKind.GUARD_HELD if decision is GuardResult.HOLD else EventKind.GUARD_HANDLED,
+                task_name=task_name,
+                guard_name=guard.name,
             )
             return decision
 
@@ -781,6 +804,9 @@ class Scheduler:
             return
         outcome = result.result if isinstance(result, TaskStep) else result
         if outcome is TaskResult.DONE:
+            return
+        if isinstance(result, TaskStep) and result.waiting:
+            execution.stall_since_ms = None
             return
         # Restoring the route is bounded by the navigation timeout instead.
         navigating = isinstance(task.handler, RoutedTaskHandler) and not execution.route_ready
@@ -962,32 +988,50 @@ class Scheduler:
             self._dispatch_events()
             logger.info("scheduler stopped")
 
-    def pause(self) -> None:
-        """Pause before the next task handler invocation without interrupting the current one."""
+    def pause(self, *, invalidate_route: bool = False) -> None:
+        """Pause before the next task handler invocation without interrupting the current one.
+
+        Set ``invalidate_route=True`` when pausing for manual takeover so resuming re-navigates.
+        """
+        task: Task | None = None
         with self._condition:
             if not self._running or self._paused:
                 return
             self._paused = True
-            if self._current is not None:
-                execution = self._executions.get(self._current)
+            task = self._current
+            if task is not None:
+                execution = self._executions.get(task)
                 if execution is not None:
+                    if invalidate_route:
+                        execution.invalidate_route()
                     execution.suspend_timeout(monotonic())
-                self._statuses[self._current] = TaskStatus.PAUSED
+                self._statuses[task] = TaskStatus.PAUSED
+            if invalidate_route:
+                for suspended in self._suspended:
+                    execution = self._executions.get(suspended)
+                    if execution is not None:
+                        execution.invalidate_route()
+            self._queue_event_locked(EventKind.SCHEDULER_PAUSED, task=task)
             self._condition.notify_all()
+        self._dispatch_events()
         logger.info("scheduler paused")
 
     def resume(self) -> None:
         """Resume a paused scheduler loop."""
+        task: Task | None = None
         with self._condition:
             if not self._running or not self._paused:
                 return
             self._paused = False
-            if self._current is not None:
-                execution = self._executions.get(self._current)
+            task = self._current
+            if task is not None:
+                execution = self._executions.get(task)
                 if execution is not None:
                     execution.resume_timeout(monotonic())
-                self._statuses[self._current] = TaskStatus.RUNNING
+                self._statuses[task] = TaskStatus.RUNNING
+            self._queue_event_locked(EventKind.SCHEDULER_RESUMED, task=task)
             self._condition.notify_all()
+        self._dispatch_events()
         logger.info("scheduler resumed")
 
     def stop(self) -> None:

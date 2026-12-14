@@ -228,15 +228,17 @@ app.run(interval=300)
 - `tick.match_any(a, b, c)`：按顺序短路匹配，返回第一个命中的 `(locator, MatchResult)` 或 `None`。
 - `tick.match_all(a, b)`：全部命中时返回 `tuple[MatchResult, ...]`，否则短路返回 `None`。
 - `MatchResult` 可直接作为布尔值判断（`if res := tick.match(...): res.click()`）。
-- `tick.click_on(button, cooldown=1100, target=area)` 命中并通过冷却后点击指定区域。省略 `target` 会点击匹配框。`tick.click_first(a, b, cooldown=1100)` 在第一个命中处停止，冷却中也会挡住后面的按钮。两者只在实际点击后返回 `True`。需要区分“未找到”和“正在冷却”时，先取 `hit = tick.match(button.locator)`，再用 `Button.press(tick, hit)`。
-- 自定义 `FrameMatcher` 实现 `match_frame(image)`，返回绝对坐标 `(x, y, width, height)` 或 `None`。与原生定位器共享缓存、活跃度、冷却和 Debug 取证，声明 `roi` 后也会绘制搜索区域。`from maaplus.vision import PixelPattern` 可按相对 RGB 样本查找 BGR 截图。`pattern.locate(tick)` 返回锚点，`tick.match(pattern).box` 包围全部样本。
+- `tick.click_on(button_or_locator, cooldown=..., target=...)` 与 `tick.click_first(a, b, ...)` 同时支持 `Locator` 和 `Button`（`Button.cooldown_ms` 也支持阶梯退避序列），返回三态 `ClickStatus`（`MISSED` / `COOLING` / `CLICKED`）：布尔值仅在实际点击（`CLICKED`）时为真；若需要区分“命中但在冷却中（拦截后续分支但不推进业务状态）”和“未命中”，检查 `.matched` / `.cooling` / `.clicked`。
+- `MatchResult.items` 提供按项配对的 `(box, text, score)` 元组。
+- 自定义 `FrameMatcher` 实现 `match_frame(image)`，返回绝对坐标 `(x, y, width, height)` 或 `None`。与原生定位器共享缓存、活跃度、冷却和 Debug 取证，声明 `roi` 后也会绘制搜索区域。`maaplus.vision` 提供多点找色 `PixelPattern` 与灰度预剪枝单命中模板 `TemplatePresence`。`UI` 子类同时自动注册 `Button` 与元组/列表容器中的定位器。
 
 ### 5.2 冷却、状态与执行时钟
-- `tick.state_of(StateClass)`：返回本次任务执行独享的状态对象。把状态定义成带默认值的 `@dataclass`，把**类本身**传进去；同一次执行内每帧拿到同一个实例，任务重试、重新提交或下一轮周期触发时自动重建。不同的状态类互不干扰。
-- `stall_timeout`（`app.task(..., stall_timeout=...)`）：业务 `handler` 连续这么久**既没有任何 `match` 命中、也没有点击/滑动**就抛 `TaskTimeoutError`（走重试策略与 Debug 失败落盘）。任意一帧有命中或输入就重新计时；暂停、被抢占、Guard 处理的帧、导航途中的帧、返回 `DONE` 的帧都不计入。
-- `tick.cooldown(key, delay)`：支持固定间隔（如 `500`）或阶梯退避（如 `(300, 600, 1200)`）。**如果把 `locator` 本身作为 `key`，该元素某帧未命中时冷却会自动重置**，非常适合“点击后防连点、消失后再出现立即响应”。
-- `tick.elapsed_ms()`：当前任务的**纯执行毫秒数**，自动扣除调度器暂停和被高优任务抢占的时间，用来判断阶段超时不会误杀。
-- `tick.preemption_pending`：布尔值，当有更高优先级任务就绪（含截屏期间刚到期的定时任务）或外部请求暂停/停止时为 `True`。
+- `tick.state_of(StateClass)`：返回本次任务执行独享的状态对象；内置通用 `PhaseState` 可直接按 `tick.elapsed_ms()` 跟踪阶段耗时与无进展时长。
+- `tick.steady(key, value, frames=2, equals=...)` 与 `tick.sustained(key, active, duration)`：执行作用域防抖与持续时长确认（`value is None` 严格清零计数）。
+- `stall_timeout`（`app.task(..., stall_timeout=...)`）：业务 `handler` 连续这么久**既没有任何 `match` 命中、也没有点击/滑动**就抛 `TaskTimeoutError`。合法等待服务器冷却时返回 `CONTINUE.wait(ms)` 可显式免除本次停滞累计。
+- `tick.cooldown(key, delay, clock="execution")`：支持固定间隔或阶梯退避 `(300, 600, 1200)`；`locator` 作 key 时未命中自动重置。在 `GuardResult.HOLD` 冻结业务时钟的守卫内可传 `clock="wall"` 使用单调墙钟。
+- `tick.elapsed_ms()`：当前任务的**纯执行毫秒数**，自动扣除调度器暂停、被抢占和 `GuardResult.HOLD` 时间。
+- `tick.preemption_pending`：布尔值，仅在有更高优先级任务就绪时为 `True`；截屏期间收到 `pause()` / `stop()` 会直接跳过本帧业务 `handler`，不会误触发抢占让出。`app.pause(invalidate_route=True)` 可在手动接管时自动失效路由。
 
 ### 5.3 守卫（`Guard`）
 - 加载或恢复连接时返回 `GuardResult.HOLD`，业务时钟从该帧截图开始冻结，直到守卫放行。暂停和抢占与此重叠时只扣一次。长时间等待可配置 `max_consecutive=None` 并在守卫内用独立时钟限制恢复时长。`HANDLED` 继续消耗业务预算。
@@ -251,7 +253,7 @@ app.run(interval=300)
 ### 5.4 无状态场景导航（`GraphNavigator`）
 - 只需声明“如何识别每个场景（`.scene()`）”和“相邻场景怎么跳（`.link()`）”，框架内部自动做 BFS 最短路径导航，每帧只执行一步。
 - 到达目标后 `execution.route_ready` 变为 `True`，后续帧直接交给业务 `handler`（允许任务自由进入战斗、结算等私有子状态）；一旦任务被抢占或 Guard 返回 `GuardResult.INVALIDATE`，`route_ready` 自动清零，恢复时重新导航回目标场景。
-- 设置 `GraphNavigator(action_cooldown=1000)` 可防止切屏动画期间重复点击同一跳转按钮；冷却按 `(source_scene, action)` 隔离，多级页面共用同一个“返回”按钮互不干扰。
+- 设置 `GraphNavigator(action_cooldown=1000, settle_ms=250, scene_stall_timeout=10_000)` 可防止切屏动画期间误点并检测单场景停滞；提供 `outgoing(scene)`、`path(src, dst)`、`can_reach(src, dst)` 拓扑查询，`detect(tick)` 在同一帧内自动缓存。
 
 ### 5.5 拟人化与截屏容错
 - `InteractionConfig.human()`：开箱即用的拟人预设（高斯落点分布、正态按压时长、贝塞尔滑动轨迹）。
@@ -261,7 +263,8 @@ app.run(interval=300)
 - `runtime.start_app(package)` 和 `runtime.stop_app(package)` 等待操作完成。`post_start_app` 和 `post_stop_app` 直接返回可跨帧查询的 Job。
 - `tick.click_key(key)` 发送平台按键码，`tick.input_text(text)` 在当前焦点输入文字。两者都遵循交互间隔、标记当前帧活跃。
 - 当 MaaFramework 报告截图、输入、应用控制或识别任务失败时，`Runtime` 抛出 `MaaRuntimeError`。它继承 `RuntimeError`，原有异常处理仍然有效。编排多项任务时，可用这一类型区分设备或运行时故障与业务错误。识别正常完成但未命中时仍返回未命中的 `MatchResult`。
-- 按顺序执行多套任务配置时，用 `App.from_runtime(runtime, owns_runtime=False)` 复用连接与资源。每个 App 拥有独立调度器，调用方在所有步骤结束后关闭 Runtime。
+- `Runtime.from_maa(...)` 支持上下文管理，并可配置 `screencap_timeout`（含 3 通道有效帧校验）、`on_frame`（只读帧旁路）与 `input_gate`（可中断输入门控）；`App.from_runtime(runtime, owns_runtime=False, debug=...)` 支持按步骤切换 Debug 实例。
+- `maaplus.log.instance_context(name)` 可在自定义线程中绑定 `InstanceLogFilter`；`tick.report_progress(completed, total, message)` 通过 `EventKind.TASK_PROGRESS` 派发结构化进度；`maaplus.testing` 提供忠实还原 `MatchResult(hit=False)` 与冷却语义的 `FakeTick` 和 `verify_frame`。
 
 ### 5.6 多实例、事件与调试取证
 - **多实例**：`InstanceManager` 在独立线程池中运行多个 `App`，支持 `start / pause / resume / stop / remove` 与 `snapshot()` 健康快照。

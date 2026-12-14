@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 
 _current_instance: ContextVar[str | None] = ContextVar("maaplus_instance", default=None)
@@ -11,6 +13,16 @@ _current_instance: ContextVar[str | None] = ContextVar("maaplus_instance", defau
 def current_instance() -> str | None:
     """Return the active managed instance name in this thread/context, if any."""
     return _current_instance.get()
+
+
+@contextmanager
+def instance_context(name: str | None) -> Iterator[None]:
+    """Bind ``current_instance()`` and ``InstanceLogFilter`` within this context."""
+    token = _current_instance.set(name)
+    try:
+        yield
+    finally:
+        _current_instance.reset(token)
 
 
 class InstanceLogFilter(logging.Filter):

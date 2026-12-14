@@ -42,6 +42,13 @@ class Navigator(Protocol[TargetT]):
     def ensure(self, target: TargetT, tick: Tick) -> NavigationState: ...
 
 
+@dataclass(slots=True)
+class _NavTrack:
+    scene: object = None
+    since_ms: float = 0.0
+    initialized: bool = False
+
+
 class GraphNavigator(Generic[ContextT]):
     """Stateless scene detection and shortest-path navigation, one action per tick.
 
@@ -57,9 +64,16 @@ class GraphNavigator(Generic[ContextT]):
         *,
         on_unknown: Callable[[Tick], None] | None = None,
         action_cooldown: int | timedelta = 0,
+        settle_ms: int | timedelta = 0,
+        scene_stall_timeout: int | timedelta | None = None,
     ) -> None:
         self.on_unknown = on_unknown
         self.action_cooldown = milliseconds(action_cooldown, name="action_cooldown")
+        self.settle_ms = milliseconds(settle_ms, name="settle_ms")
+        self.scene_stall_timeout = (
+            None if scene_stall_timeout is None
+            else milliseconds(scene_stall_timeout, name="scene_stall_timeout", positive=True)
+        )
         self._scenes: dict[ContextT, Locator | Callable[[Tick], bool]] = {}
         self._links: dict[ContextT, list[tuple[ContextT, Locator | Callable[[Tick], object]]]] = {}
 
@@ -82,24 +96,74 @@ class GraphNavigator(Generic[ContextT]):
         self._links[source].append((target, action))
         return self
 
-    def detect(self, tick: Tick) -> ContextT | None:
+    def outgoing(self, scene: ContextT) -> tuple[ContextT, ...]:
+        """Return direct outgoing neighbor scenes in registration order."""
+        return tuple(target for target, _ in self._links.get(scene, ()))
+
+    def path(self, source: ContextT, target: ContextT) -> tuple[ContextT, ...] | None:
+        """Return a shortest scene path from ``source`` to ``target``, or ``None``."""
+        if source not in self._scenes or target not in self._scenes:
+            return None
+        if source == target:
+            return (source,)
+        visited = {source}
+        pending: deque[tuple[ContextT, tuple[ContextT, ...]]] = deque([(source, (source,))])
+        while pending:
+            current, trail = pending.popleft()
+            for neighbor, _ in self._links.get(current, ()):
+                if neighbor in visited:
+                    continue
+                next_trail = (*trail, neighbor)
+                if neighbor == target:
+                    return next_trail
+                visited.add(neighbor)
+                pending.append((neighbor, next_trail))
+        return None
+
+    def can_reach(self, source: ContextT, target: ContextT) -> bool:
+        """Return whether a directed path exists from ``source`` to ``target``."""
+        return self.path(source, target) is not None
+
+    def detect(self, tick: Tick, *, fresh: bool = False) -> ContextT | None:
         """Return the first registered scene whose marker hits on this snapshot."""
+        cache = getattr(tick, "_route_cache", None)
+        if isinstance(cache, dict) and not fresh and id(self) in cache:
+            return cache[id(self)]
+        found: ContextT | None = None
         for scene, marker in self._scenes.items():
             hit = marker(tick) if callable(marker) else tick.match(marker)
             if hit:
-                return scene
-        return None
+                found = scene
+                break
+        if isinstance(cache, dict):
+            cache[id(self)] = found
+        return found
 
     def ensure(self, target: ContextT, tick: Tick) -> NavigationState:
         if target not in self._scenes:
             raise ValueError(f"target scene is not registered: {target!r}")
         current = self.detect(tick)
+        track = tick.state_of(_NavTrack) if (self.settle_ms or self.scene_stall_timeout is not None) else None
+        if track is not None:
+            now = tick.elapsed_ms()
+            if not track.initialized or track.scene != current:
+                track.scene = current
+                track.since_ms = now
+                track.initialized = True
         if current is None:
             if self.on_unknown is not None:
                 self.on_unknown(tick)
             return NavigationState.WAITING
         if current == target:
+            if track is not None:
+                track.initialized = False
             return NavigationState.READY
+        if track is not None:
+            dwell = tick.elapsed_ms() - track.since_ms
+            if self.scene_stall_timeout is not None and dwell > self.scene_stall_timeout:
+                raise NavigationError(f"navigation stalled on scene {current!r} toward {target!r}")
+            if self.settle_ms and dwell < self.settle_ms:
+                return NavigationState.WAITING
 
         visited = {current}
         pending = deque((neighbor, action) for neighbor, action in self._links[current])

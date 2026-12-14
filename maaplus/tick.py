@@ -3,9 +3,10 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
+from enum import Enum
 from pathlib import Path
 from time import monotonic
-from typing import TYPE_CHECKING, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias, TypeVar, cast
 
 from .geometry import PathInterpolator, Point, PointResolver, Rect
 from .locator import _LOCATOR_TYPES, Locator
@@ -18,8 +19,38 @@ if TYPE_CHECKING:
     from .task import ExecutionContext
 
 StateT = TypeVar("StateT")
+ValueT = TypeVar("ValueT")
+CooldownDelay: TypeAlias = Timing | timedelta | Sequence[Timing | timedelta]
 # Namespace for cooldown keys derived from an object's identity.
 _BY_IDENTITY = object()
+
+
+class ClickStatus(Enum):
+    """Tri-state outcome of ``Tick.click_on()`` and ``Tick.click_first()``.
+
+    Truthy only when input was actually sent (``CLICKED``), so ``if tick.click_on(...):`` stays
+    backwards-compatible while callers that need to stop fallthrough during cooldown can inspect
+    ``.matched`` or ``.cooling``.
+    """
+
+    MISSED = "missed"
+    COOLING = "cooling"
+    CLICKED = "clicked"
+
+    @property
+    def matched(self) -> bool:
+        return self is not ClickStatus.MISSED
+
+    @property
+    def cooling(self) -> bool:
+        return self is ClickStatus.COOLING
+
+    @property
+    def clicked(self) -> bool:
+        return self is ClickStatus.CLICKED
+
+    def __bool__(self) -> bool:
+        return self is ClickStatus.CLICKED
 
 
 def _cooldown_key(key: object) -> object:
@@ -45,10 +76,16 @@ class Tick:
     runtime: Runtime
     image: numpy.ndarray
     execution: ExecutionContext | None = None
-    # Whether, when this tick began, a higher-priority task was ready or a pause or stop had
-    # been requested. Returning ``YIELD`` at a safe point lets the scheduler act on it.
+    # Whether, when this tick began, a higher-priority task was ready to preempt this task.
+    # Returning ``YIELD`` at a safe point lets the scheduler hand off to it.
     preemption_pending: bool = False
+    _on_progress: Callable[[int, int | None, str], None] | None = field(
+        default=None, repr=False, compare=False,
+    )
     _matches: dict[int, tuple[Locator, MatchResult]] = field(
+        default_factory=dict, init=False, repr=False, compare=False,
+    )
+    _route_cache: dict[int, Any] = field(
         default_factory=dict, init=False, repr=False, compare=False,
     )
     # Set by a hit or an input; the scheduler clears it before the task handler runs so that
@@ -119,7 +156,9 @@ class Tick:
         if result.hit:
             self._mark_active()
         else:
-            self.context._cooldowns.pop((_BY_IDENTITY, id(locator)), None)
+            key = (_BY_IDENTITY, id(locator))
+            self.context._cooldowns.pop(key, None)
+            self.context._wall_cooldowns.pop(key, None)
         return result
 
     def match_any(self, *locators: Locator) -> tuple[Locator, MatchResult] | None:
@@ -150,30 +189,63 @@ class Tick:
             results.append(result)
         return tuple(results)
 
+    def _resolve_button(
+        self,
+        item: Locator | Button,
+        cooldown: CooldownDelay | None,
+        target: Rect | None,
+    ) -> Button:
+        if isinstance(item, Button):
+            return Button(
+                item.locator,
+                item.target if target is None else target,
+                item.cooldown_ms if cooldown is None else cooldown,
+            )
+        return Button(item, target, 0 if cooldown is None else cooldown)
+
     def click_on(
-        self, locator: Locator, *, cooldown: Timing | timedelta = 0, target: Rect | None = None,
-    ) -> bool:
-        """Click a hit when ready. Return True only when input was sent."""
-        return Button(locator, target, cooldown).press(self, self.match(locator))
+        self,
+        locator: Locator | Button,
+        *,
+        cooldown: CooldownDelay | None = None,
+        target: Rect | None = None,
+    ) -> ClickStatus:
+        """Click a hit when ready. Truthy only when input was sent; inspect ``.matched``/``.cooling``."""
+        button = self._resolve_button(locator, cooldown, target)
+        result = self.match(button.locator)
+        if not result:
+            return ClickStatus.MISSED
+        return ClickStatus.CLICKED if button.press(self, result) else ClickStatus.COOLING
 
     def click_first(
-        self, *locators: Locator, cooldown: Timing | timedelta = 0, target: Rect | None = None,
-    ) -> bool:
-        """Act on the first visible locator. A cooling hit still blocks lower priorities."""
-        found = self.match_any(*locators)
-        if found is None:
-            return False
-        locator, result = found
-        return Button(locator, target, cooldown).press(self, result)
+        self,
+        *locators: Locator | Button,
+        cooldown: CooldownDelay | None = None,
+        target: Rect | None = None,
+    ) -> ClickStatus:
+        """Act on the first visible locator/button. A cooling hit still stops lower priorities."""
+        if not locators:
+            raise ValueError("click_first requires at least one locator or Button")
+        for item in locators:
+            button = self._resolve_button(item, cooldown, target)
+            result = self.match(button.locator)
+            if result:
+                return ClickStatus.CLICKED if button.press(self, result) else ClickStatus.COOLING
+        return ClickStatus.MISSED
 
     def cooldown(
-        self, key: object, delay: Timing | timedelta | Sequence[Timing | timedelta],
+        self,
+        key: object,
+        delay: CooldownDelay,
+        *,
+        clock: Literal["execution", "wall"] = "execution",
     ) -> bool:
         """Return whether the action identified by ``key`` may run now, and start its cooldown.
 
         A single ``delay`` gives a fixed cooldown. A non-empty sequence gives stepped backoff:
         each permitted action waits for the next entry, and the last entry repeats. Passing a
         locator as ``key`` ties the pacing to that element, so a miss in ``match()`` resets it.
+        Use ``clock="wall"`` inside ``GuardResult.HOLD`` guards where ``elapsed_ms()`` is frozen.
         """
         if isinstance(delay, (str, bytes)):
             raise TypeError("cooldown delay must be a timing or a sequence of timings")
@@ -183,12 +255,14 @@ class Tick:
                 raise ValueError("cooldown delay sequence must not be empty")
         else:
             steps = (delay,)
+        if clock not in ("execution", "wall"):
+            raise ValueError("cooldown clock must be 'execution' or 'wall'")
 
         from .task import _Cooldown
 
         index = _cooldown_key(key)
-        cooldowns = self.context._cooldowns
-        now = self.elapsed_ms()
+        cooldowns = self.context._wall_cooldowns if clock == "wall" else self.context._cooldowns
+        now = monotonic() * 1000 if clock == "wall" else self.elapsed_ms()
         record = cooldowns.get(index)
         if record is not None and now < record.next_allowed_ms:
             return False
@@ -197,9 +271,56 @@ class Tick:
         cooldowns[index] = _Cooldown(key, now + wait_ms, step)
         return True
 
-    def reset_cooldown(self, key: object) -> None:
+    def reset_cooldown(
+        self, key: object, *, clock: Literal["execution", "wall"] | None = None,
+    ) -> None:
         """Forget the cooldown for ``key`` so its next action is allowed immediately."""
-        self.context._cooldowns.pop(_cooldown_key(key), None)
+        index = _cooldown_key(key)
+        if clock in (None, "execution"):
+            self.context._cooldowns.pop(index, None)
+        if clock in (None, "wall"):
+            self.context._wall_cooldowns.pop(index, None)
+
+    def steady(
+        self,
+        key: object,
+        value: ValueT | None,
+        frames: int = 2,
+        *,
+        equals: Callable[[ValueT, ValueT], bool] | None = None,
+    ) -> ValueT | None:
+        """Return ``value`` once ``frames`` consecutive ticks agree; ``None`` resets the streak."""
+        if isinstance(frames, bool) or not isinstance(frames, int) or frames < 1:
+            raise ValueError("steady frames must be a positive integer")
+        index = _cooldown_key(key)
+        store = self.context._steady
+        if value is None:
+            store.pop(index, None)
+            return None
+        previous = store.get(index)
+        same = previous is not None and (
+            equals(previous[0], value) if equals is not None else previous[0] == value
+        )
+        count = previous[1] + 1 if same else 1
+        store[index] = (value, count)
+        return value if count >= frames else None
+
+    def sustained(self, key: object, active: bool, duration: Timing | timedelta) -> bool:
+        """Return True once ``active`` stays continuously True for ``duration`` ms on ``elapsed_ms``."""
+        index = _cooldown_key(key)
+        store = self.context._sustained
+        if not active:
+            store.pop(index, None)
+            return False
+        limit_ms = resolve_timing(duration, name="duration")
+        now = self.elapsed_ms()
+        started = store.setdefault(index, now)
+        return now - started >= limit_ms
+
+    def report_progress(self, completed: int, total: int | None = None, message: str = "") -> None:
+        """Emit a structured ``EventKind.TASK_PROGRESS`` event for listeners."""
+        if self._on_progress is not None:
+            self._on_progress(completed, total, message)
 
     def draw(
         self, *boxes: Rect, label: str = "debug",
@@ -254,7 +375,7 @@ class Button:
 
     locator: Locator
     target: Rect | None = None
-    cooldown_ms: Timing | timedelta = 0
+    cooldown_ms: CooldownDelay = 0
 
     def press(self, tick: Tick, result: MatchResult) -> bool:
         if not result or not tick.cooldown(self.locator, self.cooldown_ms):

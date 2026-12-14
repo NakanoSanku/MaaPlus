@@ -83,7 +83,7 @@ class App(Generic[ContextT]):
     low-level APIs remain available for advanced use.
     """
 
-    __slots__ = ("scheduler", "navigator", "_closed", "_tasks", "_chains", "_owns_runtime")
+    __slots__ = ("scheduler", "navigator", "_closed", "_tasks", "_chains", "_owns_runtime", "_debug")
 
     def __init__(
         self,
@@ -93,9 +93,11 @@ class App(Generic[ContextT]):
         guards: Iterable[Guard] | None = None,
         on_event: EventListener | None = None,
         owns_runtime: bool = True,
+        debug: Debug | None = None,
     ) -> None:
         self.scheduler = scheduler
         self._owns_runtime = owns_runtime
+        self._debug = debug
         self._chains: dict[str, TaskChain] = {}
         self.navigator = navigator
         self._closed = False
@@ -119,6 +121,9 @@ class App(Generic[ContextT]):
         guards: Iterable[Guard] | None = None,
         on_event: EventListener | None = None,
         on_screencap_error: Callable[[Runtime, Exception], bool] | None = None,
+        screencap_timeout: int | timedelta | None = None,
+        on_frame: Callable[[Any], None] | None = None,
+        input_gate: Callable[[], bool] | None = None,
     ) -> App[ContextT]:
         """Build an app from MaaFramework objects prepared by the application.
 
@@ -135,6 +140,9 @@ class App(Generic[ContextT]):
                 interaction=interaction,
                 debug=debug,
                 on_screencap_error=on_screencap_error,
+                screencap_timeout=screencap_timeout,
+                on_frame=on_frame,
+                input_gate=input_gate,
             ),
             navigator=navigator,
             guards=guards,
@@ -150,10 +158,17 @@ class App(Generic[ContextT]):
         guards: Iterable[Guard] | None = None,
         on_event: EventListener | None = None,
         owns_runtime: bool = True,
+        debug: Debug | None = None,
     ) -> App[ContextT]:
         """Set owns_runtime=False to borrow a runtime across sequential applications."""
-        return cls(Scheduler(runtime), navigator=navigator, guards=guards, on_event=on_event,
-                   owns_runtime=owns_runtime)
+        return cls(
+            Scheduler(runtime),
+            navigator=navigator,
+            guards=guards,
+            on_event=on_event,
+            owns_runtime=owns_runtime,
+            debug=debug,
+        )
 
     def add_listener(self, callback: EventListener) -> EventListener:
         """Call ``callback`` with every scheduler lifecycle event; usable as a decorator."""
@@ -388,12 +403,29 @@ class App(Generic[ContextT]):
         options = {} if max_duration is None else {
             "max_duration": milliseconds(max_duration, name="max_duration"),
         }
-        self.scheduler.run(interval=milliseconds(interval, name="interval"), on_started=on_started, **options)
+        if self._debug is not None:
+            runtime = self.scheduler.runtime
+            previous_debug = getattr(runtime, "debug", None)
+            runtime.debug = self._debug
+            try:
+                self.scheduler.run(
+                    interval=milliseconds(interval, name="interval"),
+                    on_started=on_started,
+                    **options,
+                )
+            finally:
+                runtime.debug = previous_debug
+        else:
+            self.scheduler.run(
+                interval=milliseconds(interval, name="interval"),
+                on_started=on_started,
+                **options,
+            )
         if raise_on_failure:
             self.raise_for_failures()
 
-    def pause(self) -> None:
-        self.scheduler.pause()
+    def pause(self, *, invalidate_route: bool = False) -> None:
+        self.scheduler.pause(invalidate_route=invalidate_route)
 
     def resume(self) -> None:
         self.scheduler.resume()
