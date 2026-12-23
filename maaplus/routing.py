@@ -8,7 +8,7 @@ from enum import Enum, auto
 from time import monotonic
 from typing import Generic, Protocol, TypeVar
 
-from .task import TaskHandler, TaskResult, TaskStep
+from .task import ExecutionContext, TaskHandler, TaskResult, TaskStep
 from .locator import Locator
 from .log import get_logger
 from .tick import Tick
@@ -191,6 +191,10 @@ class GraphNavigator(Generic[ContextT]):
         return tick.cooldown((self, source, id(action)), self.action_cooldown)
 
 
+def _last_scene(context: ExecutionContext) -> str:
+    return "" if context.route_scene is None else f", last scene {context.route_scene[0]!r}"
+
+
 @dataclass(slots=True)
 class RoutedTaskHandler(Generic[ContextT]):
     """Task-handler wrapper that restores its required UI context before business logic."""
@@ -233,6 +237,7 @@ class RoutedTaskHandler(Generic[ContextT]):
                 if context.route_steps > self.max_steps:
                     raise NavigationError(
                         f"context {self.target!r} exceeded {self.max_steps} navigation steps"
+                        f"{_last_scene(context)}"
                     )
                 if (
                     self.timeout is not None
@@ -240,6 +245,7 @@ class RoutedTaskHandler(Generic[ContextT]):
                 ):
                     raise NavigationError(
                         f"context {self.target!r} exceeded navigation timeout {self.timeout} ms"
+                        f"{_last_scene(context)}"
                     )
             logger.debug("context pending target=%r", self.target)
             return TaskResult.YIELD if self.yield_on_wait else TaskResult.CONTINUE
