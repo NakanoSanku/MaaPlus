@@ -184,6 +184,7 @@ class App(Generic[ContextT]):
         max_consecutive: int | None = 3, cadence: int | timedelta = 0,
         cooldown: int | timedelta = 0, tasks: Collection[str] | None = None,
         exclude_tasks: Collection[str] | None = None, before_input: bool = False,
+        hold_interval: int | timedelta = 0,
     ) -> Guard: ...
 
     @overload
@@ -192,6 +193,7 @@ class App(Generic[ContextT]):
         max_consecutive: int | None = 3, cadence: int | timedelta = 0,
         cooldown: int | timedelta = 0, tasks: Collection[str] | None = None,
         exclude_tasks: Collection[str] | None = None, before_input: bool = False,
+        hold_interval: int | timedelta = 0,
     ) -> Callable[[GuardHandler], Guard]: ...
 
     def guard(
@@ -205,6 +207,7 @@ class App(Generic[ContextT]):
         cooldown: int | timedelta = 0,
         tasks: Collection[str] | None = None,
         exclude_tasks: Collection[str] | None = None, before_input: bool = False,
+        hold_interval: int | timedelta = 0,
     ) -> Guard | Callable[[GuardHandler], Guard]:
         """Register one global guard checked before routed task handlers.
 
@@ -214,12 +217,14 @@ class App(Generic[ContextT]):
         """
         cadence_ms = milliseconds(cadence, name="cadence")
         cooldown_ms = milliseconds(cooldown, name="cooldown")
+        hold_interval_ms = milliseconds(hold_interval, name="hold_interval")
         if handler is None:
             def register(handler: GuardHandler) -> Guard:
                 return self.guard(
                     name, handler, priority=priority, max_consecutive=max_consecutive,
                     cadence=cadence_ms, cooldown=cooldown_ms, tasks=tasks,
                     exclude_tasks=exclude_tasks, before_input=before_input,
+                    hold_interval=hold_interval_ms,
                 )
             return register
         return self.scheduler.add_guard(
@@ -233,6 +238,7 @@ class App(Generic[ContextT]):
                 tasks=tasks,
                 exclude_tasks=exclude_tasks,
                 before_input=before_input,
+                hold_interval=hold_interval_ms,
             )
         )
 

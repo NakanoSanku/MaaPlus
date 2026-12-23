@@ -96,6 +96,9 @@ class Guard:
     tick's first input, and a decision other than ``IGNORE`` drops that input and ends the tick.
     It also keeps running on every tick until it returns ``IGNORE``, so a ``HOLD`` cannot lapse.
 
+    ``hold_interval`` is the delay before the next tick after this guard returns ``HOLD``, for
+    waits that last minutes. Zero keeps the scheduler's own interval.
+
     ``tasks`` restricts the guard to ticks of the named tasks, and ``exclude_tasks`` skips it
     for the named tasks; give at most one. A guard restricted by ``tasks`` does not run during
     idle watch, where no task is running. An empty ``tasks`` matches no task, so the guard
@@ -111,6 +114,7 @@ class Guard:
     tasks: Collection[str] | None = None
     exclude_tasks: Collection[str] | None = None
     before_input: bool = False
+    hold_interval: int = 0
 
     def __post_init__(self) -> None:
         # An empty ``tasks`` stays empty and matches no task; it must never widen to "all".
@@ -135,7 +139,9 @@ class Guard:
             raise ValueError("guard max_consecutive must be a positive integer or None")
         if not isinstance(self.before_input, bool):
             raise TypeError("guard before_input must be a boolean")
-        for field_name, value in (("cadence", self.cadence), ("cooldown", self.cooldown)):
+        for field_name, value in (
+            ("cadence", self.cadence), ("cooldown", self.cooldown), ("hold_interval", self.hold_interval),
+        ):
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"guard {field_name} must be a non-negative integer")
 

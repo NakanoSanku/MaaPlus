@@ -719,6 +719,8 @@ class Scheduler:
                     execution.restart_stall()
                 else:
                     self._check_frozen(task, tick, execution)
+                if decision is GuardResult.HOLD and execution._hold_interval:
+                    return TaskResult.CONTINUE.after(execution._hold_interval)
                 return TaskResult.CONTINUE
         except Exception:
             logger.exception("task tick failed task=%s", task.name)
@@ -863,6 +865,7 @@ class Scheduler:
                 self._guard_streaks[guard] = 0
             raise GuardLoopError(guard.name, attempts)
 
+        execution._hold_interval = guard.hold_interval
         if decision is GuardResult.INVALIDATE:
             execution.invalidate_route()
         if guard.cooldown:

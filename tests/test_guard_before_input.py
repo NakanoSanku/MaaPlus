@@ -1,4 +1,5 @@
 import unittest
+from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -103,6 +104,14 @@ class GuardBeforeInputTests(unittest.TestCase):
         self.decisions[2] = GuardResult.HOLD
         self.run_frames(lambda tick: None, lambda tick: tick.click((1, 1)),
                         lambda tick: self.assertFalse(tick.context._guard_held))
+
+    def test_hold_interval_paces_only_held_ticks(self):
+        self.guard(max_consecutive=None, hold_interval=40)
+        self.decisions.update({1: GuardResult.HOLD, 2: GuardResult.HOLD, 3: GuardResult.HANDLED})
+        started = monotonic()
+        self.assertEqual([4, 5], self.run_frames(lambda tick: None, lambda tick: None))
+        self.assertGreaterEqual(monotonic() - started, 0.08)
+        self.assertEqual([1, 2, 3, 4], [frame for _, frame in self.seen])
 
     def test_lower_guard_input_waits_for_a_skipped_higher_guard(self):
         self.guard("connection", priority=100)

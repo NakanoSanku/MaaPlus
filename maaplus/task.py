@@ -115,6 +115,7 @@ class ExecutionContext:
     excluded_seconds: float = field(default=0.0, init=False, repr=False)
     _excluded_since: float | None = field(default=None, init=False, repr=False)
     _guard_held: bool = field(default=False, init=False, repr=False)
+    _hold_interval: int = field(default=0, init=False, repr=False)
     _cooldowns: dict[object, _Cooldown] = field(default_factory=dict, init=False, repr=False)
     _wall_cooldowns: dict[object, _Cooldown] = field(default_factory=dict, init=False, repr=False)
     _steady: dict[object, tuple[Any, int]] = field(default_factory=dict, init=False, repr=False)
