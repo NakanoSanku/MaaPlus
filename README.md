@@ -255,7 +255,7 @@ app.run(interval=300)
 ### 5.4 无状态场景导航（`GraphNavigator`）
 - 只需声明“如何识别每个场景（`.scene()`）”和“相邻场景怎么跳（`.link()`）”，框架内部自动做 BFS 最短路径导航，每帧只执行一步。
 - 到达目标后 `execution.route_ready` 变为 `True`，后续帧直接交给业务 `handler`（允许任务自由进入战斗、结算等私有子状态）；一旦任务被抢占或 Guard 返回 `GuardResult.INVALIDATE`，`route_ready` 自动清零，恢复时重新导航回目标场景。
-- 设置 `GraphNavigator(action_cooldown=1000, settle_ms=250, scene_stall_timeout=10_000)` 可防止切屏动画期间误点并检测单场景停滞；`ensure(target, tick, accept=(...))` 让几个场景都算就绪，导航仍只走向 `target`；`act=False` 只观察不操作，用于等待用户或游戏离开当前场景。提供 `outgoing(scene)`、`path(src, dst)`、`can_reach(src, dst)` 拓扑查询，`detect(tick)` 在同一帧内自动缓存。
+- 设置 `GraphNavigator(action_cooldown=1000, settle_ms=250, scene_stall_timeout=10_000)` 可防止切屏动画期间误点并检测单场景停滞；`unknown_delay=(100, 200, 400, 1000)` 在连续认不出画面时逐步降低检测频率，避免每帧把全部场景标志跑一遍。`ensure(target, tick, accept=(...))` 让几个场景都算就绪，导航仍只走向 `target`；`act=False` 只观察不操作，用于等待用户或游戏离开当前场景。提供 `outgoing(scene)`、`path(src, dst)`、`can_reach(src, dst)` 拓扑查询，`detect(tick)` 在同一帧内自动缓存。
 
 ### 5.5 拟人化与截屏容错
 - `InteractionConfig.human()`：开箱即用的拟人预设（高斯落点分布、正态按压时长、贝塞尔滑动轨迹）。

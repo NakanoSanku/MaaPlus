@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import Enum, auto
@@ -50,6 +50,9 @@ class GraphNavigator(Generic[ContextT]):
     being repeated during that time: after it runs once, the navigator only observes until the
     cooldown has passed. Pacing is per task execution and restarts when the route is
     invalidated. The default ``0`` repeats the action on every tick that still shows the source.
+
+    An unknown page is the most expensive one: every marker runs and misses. ``unknown_delay``
+    lists the waits in milliseconds after consecutive unknown snapshots, the last one repeating.
     """
 
     def __init__(
@@ -59,7 +62,9 @@ class GraphNavigator(Generic[ContextT]):
         action_cooldown: int | timedelta = 0,
         settle_ms: int | timedelta = 0,
         scene_stall_timeout: int | timedelta | None = None,
+        unknown_delay: Sequence[int | timedelta] = (),
     ) -> None:
+        self.unknown_delay = tuple(milliseconds(step, name="unknown_delay") for step in unknown_delay)
         self.on_unknown = on_unknown
         self.action_cooldown = milliseconds(action_cooldown, name="action_cooldown")
         self.settle_ms = milliseconds(settle_ms, name="settle_ms")
@@ -149,7 +154,10 @@ class GraphNavigator(Generic[ContextT]):
         now = tick.elapsed_ms()
         if not act or context.route_scene is None or context.route_scene[0] != current:
             context.route_scene = (current, now)
+        context.route_unknown = context.route_unknown + 1 if current is None else 0
         if current is None:
+            if self.unknown_delay:
+                context.route_delay_ms = self.unknown_delay[min(context.route_unknown, len(self.unknown_delay)) - 1]
             if self.on_unknown is not None:
                 self.on_unknown(tick)
             return NavigationState.WAITING
@@ -215,6 +223,8 @@ class RoutedTaskHandler(Generic[ContextT]):
         if context is not None and context.route_ready:
             return self.handler(tick)
 
+        if context is not None:
+            context.route_delay_ms = None
         raw_state = self.navigator.ensure(self.target, tick)
         if raw_state is True:
             state = NavigationState.READY
@@ -248,7 +258,9 @@ class RoutedTaskHandler(Generic[ContextT]):
                         f"{_last_scene(context)}"
                     )
             logger.debug("context pending target=%r", self.target)
-            return TaskResult.YIELD if self.yield_on_wait else TaskResult.CONTINUE
+            pending = TaskResult.YIELD if self.yield_on_wait else TaskResult.CONTINUE
+            delay_ms = None if context is None else context.route_delay_ms
+            return pending if delay_ms is None else pending.after(delay_ms)
 
         logger.debug("context ready target=%r", self.target)
         if context is not None:

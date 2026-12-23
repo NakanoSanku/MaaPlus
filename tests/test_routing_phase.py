@@ -81,6 +81,14 @@ class RoutingPhaseTests(unittest.TestCase):
         handler(self.show(HOME, GO, after=10))
         self.assertIsNone(self.tick.context.route_scene)
 
+    def test_unknown_pages_are_probed_less_and_less_until_one_is_recognized(self):
+        nav = GraphNavigator[str](unknown_delay=(100, 400)).scene("home", HOME).scene("hub", HUB)
+        nav.link("home", "hub", GO)
+        handler = routed(lambda tick: CONTINUE, target="hub", navigator=nav)
+        self.assertEqual([100, 400, 400], [handler(self.show(after=50)).delay_ms for _ in range(3)])
+        self.assertIs(CONTINUE, handler(self.show(HOME)))
+        self.assertEqual(100, handler(self.show()).delay_ms)
+
     def test_nested_phase_starts_and_restarts_on_the_execution_clock(self):
         self.tick.advance(5_000)
         state = Work.start(self.tick)

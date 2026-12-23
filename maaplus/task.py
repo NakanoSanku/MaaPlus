@@ -109,6 +109,9 @@ class ExecutionContext:
     route_started_ms: float | None = None
     # Scene a navigator last observed on this route, and since when. ``None`` until it looked.
     route_scene: tuple[object, float] | None = None
+    # Consecutive snapshots without a known scene, and the delay a navigator wants before the next.
+    route_unknown: int = 0
+    route_delay_ms: int | None = None
     excluded_seconds: float = field(default=0.0, init=False, repr=False)
     _excluded_since: float | None = field(default=None, init=False, repr=False)
     _guard_held: bool = field(default=False, init=False, repr=False)
@@ -162,6 +165,7 @@ class ExecutionContext:
         self.route_steps = 0
         self.route_started_ms = None
         self.route_scene = None
+        self.route_unknown = 0
         # The screen may have changed while another owner had the UI, so earlier
         # action pacing no longer describes it.
         self._cooldowns.clear()
