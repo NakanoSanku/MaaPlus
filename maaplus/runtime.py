@@ -158,7 +158,10 @@ class MatchResult:
         resolver: PointResolver | None = None,
         duration: Timing | None = None,
     ) -> bool:
-        """Click the recognition box through the runtime area-click policy."""
+        """Click the recognition box through the runtime area-click policy.
+
+        False means that nothing was sent: there is no box, or ``input_gate`` held the tap back.
+        """
         if not self.hit or self._click_area is None:
             return False
 
@@ -461,23 +464,25 @@ class Runtime:
                 return True
             time.sleep(min(remaining, 0.015))
 
-    def click_key(self, key: int) -> None:
-        """Send a platform key code, using the same pacing as touch actions."""
+    def click_key(self, key: int) -> bool:
+        """Send a platform key code, using the same pacing as touch actions. False if gated."""
         if not self._wait_action_interval():
-            return
+            return False
         if not self.controller.post_click_key(key).wait().succeeded:
             raise MaaRuntimeError(f"MaaFramework key press failed for key {key}")
         self._last_input_end = time.monotonic()
         self._last_point = None
+        return True
 
-    def input_text(self, text: str) -> None:
-        """Type into the focused control without including its contents in logs."""
+    def input_text(self, text: str) -> bool:
+        """Type into the focused control without including its contents in logs. False if gated."""
         if not self._wait_action_interval():
-            return
+            return False
         if not self.controller.post_input_text(text).wait().succeeded:
             raise MaaRuntimeError("MaaFramework text input failed")
         self._last_input_end = time.monotonic()
         self._last_point = None
+        return True
 
     def click_area(
         self,
@@ -503,7 +508,7 @@ class Runtime:
         return self.click(point, duration)
 
     def click(self, point: Point, duration: Timing | None = None) -> bool:
-        """Press one exact point for the runtime default duration unless overridden."""
+        """Press one exact point for the runtime default duration unless overridden. False if gated."""
         duration_ms = resolve_timing(
             self.interaction.click.duration if duration is None else duration,
             name="click duration",
@@ -530,7 +535,10 @@ class Runtime:
         *,
         interpolation: PathInterpolator | None = None,
     ) -> bool:
-        """Move through a point path using runtime defaults unless overridden."""
+        """Move through a point path using runtime defaults unless overridden.
+
+        False if ``input_gate`` held it back, or let go of it before the end of the path.
+        """
         raw_path = tuple(points)
         if len(raw_path) < 2:
             raise ValueError("swipe requires at least two points")

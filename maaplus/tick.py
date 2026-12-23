@@ -30,7 +30,7 @@ class ClickStatus(Enum):
 
     Truthy only when input was actually sent (``CLICKED``), so ``if tick.click_on(...):`` stays
     backwards-compatible while callers that need to stop fallthrough during cooldown can inspect
-    ``.matched`` or ``.cooling``.
+    ``.matched`` or ``.cooling``. ``COOLING`` also covers a hit whose tap ``input_gate`` held back.
     """
 
     MISSED = "missed"
@@ -284,6 +284,35 @@ class Tick:
         cooldowns[index] = _Cooldown(key, now + wait_ms, step)
         return True
 
+    def paced(
+        self,
+        key: object,
+        delay: CooldownDelay,
+        send: Callable[[], bool],
+        *,
+        clock: Literal["execution", "wall"] = "execution",
+    ) -> bool:
+        """Run ``send`` when ``key`` is ready and return whether its input was sent.
+
+        The cooldown only counts for an input that went out. One held back by ``input_gate`` or
+        cancelled by a ``before_input`` guard leaves it as it was, so the next frame can try again.
+        """
+        index = _cooldown_key(key)
+        cooldowns = self.context._wall_cooldowns if clock == "wall" else self.context._cooldowns
+        previous = cooldowns.get(index)
+        if not self.cooldown(key, delay, clock=clock):
+            return False
+        sent = False
+        try:
+            sent = send()
+        finally:
+            if not sent:
+                if previous is None:
+                    cooldowns.pop(index, None)
+                else:
+                    cooldowns[index] = previous
+        return sent
+
     def reset_cooldown(
         self, key: object, *, clock: Literal["execution", "wall"] | None = None,
     ) -> None:
@@ -346,18 +375,18 @@ class Tick:
         """Keep this snapshot as the latest evidence for ``tag`` until the next debug flush."""
         self.runtime.mark(tag, self.image, label=label)
 
-    def click_key(self, key: int) -> None:
-        """Send a platform key code."""
+    def click_key(self, key: int) -> bool:
+        """Send a platform key code. False when ``input_gate`` held it back."""
         self._mark_active()
-        self.runtime.click_key(key)
+        return self.runtime.click_key(key)
 
-    def input_text(self, text: str) -> None:
-        """Type into the focused control."""
+    def input_text(self, text: str) -> bool:
+        """Type into the focused control. False when ``input_gate`` held it back."""
         self._mark_active()
-        self.runtime.input_text(text)
+        return self.runtime.input_text(text)
 
     def click(self, point: Point, duration: Timing | None = None) -> bool:
-        """Click one exact point."""
+        """Click one exact point. False when ``input_gate`` held it back."""
         self._mark_active()
         return self.runtime.click(point, duration)
 
@@ -367,7 +396,7 @@ class Tick:
         resolver: PointResolver | None = None,
         duration: Timing | None = None,
     ) -> bool:
-        """Resolve a point inside one rectangular area and click it."""
+        """Click a point inside ``area``. False when ``input_gate`` held it back."""
         self._mark_active()
         return self.runtime.click_area(area, resolver=resolver, duration=duration)
 
@@ -378,6 +407,7 @@ class Tick:
         *,
         interpolation: PathInterpolator | None = None,
     ) -> bool:
+        """Swipe along ``points``. False when ``input_gate`` held it back or cut it short."""
         self._mark_active()
         return self.runtime.swipe(points, duration, interpolation=interpolation)
 
@@ -395,11 +425,11 @@ class Button:
     key: object = None
 
     def press(self, tick: Tick, result: MatchResult) -> bool:
-        if not result or not tick.cooldown(self.locator if self.key is None else self.key, self.cooldown_ms):
+        """Return whether the tap was sent: not on a miss, while cooling, or when input is gated."""
+        if not result:
             return False
-        if self.target is None:
-            if not result.click():
-                raise RuntimeError("Matched button has no clickable box")
-        else:
-            tick.click_area(self.target)
-        return True
+        area = result.box if self.target is None else self.target
+        if area is None:
+            raise RuntimeError("Matched button has no clickable box")
+        key = self.locator if self.key is None else self.key
+        return tick.paced(key, self.cooldown_ms, lambda: tick.click_area(area))

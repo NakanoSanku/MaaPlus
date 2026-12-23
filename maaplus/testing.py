@@ -114,11 +114,13 @@ class _FakeRuntime:
         self._owner.swipes.append(tuple(points))
         return True
 
-    def click_key(self, key: int) -> None:
+    def click_key(self, key: int) -> bool:
         self._owner.keys.append(key)
+        return True
 
-    def input_text(self, text: str) -> None:
+    def input_text(self, text: str) -> bool:
         self._owner.texts.append(text)
+        return True
 
     def mark(self, tag: str, image: np.ndarray, *, label: str = "") -> None:
         self._owner.marks.append((tag, label))
