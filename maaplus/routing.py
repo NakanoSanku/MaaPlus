@@ -117,6 +117,11 @@ class GraphNavigator(Generic[ContextT]):
         self._neighbors.clear()
         return self
 
+    @property
+    def overlays(self) -> tuple[ContextT, ...]:
+        """Scenes registered with ``overlay=True``."""
+        return tuple(self._overlays)
+
     def outgoing(self, scene: ContextT) -> tuple[ContextT, ...]:
         """Return direct outgoing neighbor scenes in registration order."""
         return tuple(target for target, _ in self._links.get(scene, ()))

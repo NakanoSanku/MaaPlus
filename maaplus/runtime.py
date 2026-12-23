@@ -241,6 +241,10 @@ class Runtime:
             input_gate=input_gate,
         )
 
+    def seconds_since_input(self) -> float | None:
+        """How long ago the last touch, key or text was sent, or ``None`` if none was."""
+        return None if self._last_input_end is None else time.monotonic() - self._last_input_end
+
     def __enter__(self) -> Runtime:
         return self
 

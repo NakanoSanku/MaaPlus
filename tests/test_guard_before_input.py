@@ -130,6 +130,11 @@ class GuardBeforeInputTests(unittest.TestCase):
         self.assertEqual(0, self.touches)
         self.assertIsNone(self.runtime._before_input)
 
+    def test_runtime_reports_the_time_since_the_last_input(self):
+        self.assertIsNone(self.runtime.seconds_since_input())
+        self.runtime.click((1, 1))
+        self.assertLess(self.runtime.seconds_since_input(), 1)
+
     def test_blocked_input_does_not_consult_guards(self):
         self.guard()
         self.runtime.input_gate = lambda: False
