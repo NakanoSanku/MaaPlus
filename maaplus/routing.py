@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import Enum, auto
@@ -40,13 +40,6 @@ class Navigator(Protocol[TargetT]):
     """
 
     def ensure(self, target: TargetT, tick: Tick) -> NavigationState: ...
-
-
-@dataclass(slots=True)
-class _NavTrack:
-    scene: object = None
-    since_ms: float = 0.0
-    initialized: bool = False
 
 
 class GraphNavigator(Generic[ContextT]):
@@ -139,31 +132,37 @@ class GraphNavigator(Generic[ContextT]):
             cache[id(self)] = found
         return found
 
-    def ensure(self, target: ContextT, tick: Tick) -> NavigationState:
+    def ensure(
+        self, target: ContextT, tick: Tick, *, accept: Collection[ContextT] = (), act: bool = True,
+    ) -> NavigationState:
+        """Take one step towards ``target``; ``READY`` once the snapshot shows it.
+
+        ``accept`` names further scenes that are just as good, such as a page beyond ``target``
+        on which the task can resume. They end the navigation but are never its destination.
+        ``act=False`` only observes: an application can report the current scene and wait for the
+        user or the game to leave it, without its dwell time counting as a stall.
+        """
         if target not in self._scenes:
             raise ValueError(f"target scene is not registered: {target!r}")
         current = self.detect(tick)
-        track = tick.state_of(_NavTrack) if (self.settle_ms or self.scene_stall_timeout is not None) else None
-        if track is not None:
-            now = tick.elapsed_ms()
-            if not track.initialized or track.scene != current:
-                track.scene = current
-                track.since_ms = now
-                track.initialized = True
+        context = tick.context
+        now = tick.elapsed_ms()
+        if not act or context.route_scene is None or context.route_scene[0] != current:
+            context.route_scene = (current, now)
         if current is None:
             if self.on_unknown is not None:
                 self.on_unknown(tick)
             return NavigationState.WAITING
-        if current == target:
-            if track is not None:
-                track.initialized = False
+        if current == target or current in accept:
+            context.route_scene = None
             return NavigationState.READY
-        if track is not None:
-            dwell = tick.elapsed_ms() - track.since_ms
-            if self.scene_stall_timeout is not None and dwell > self.scene_stall_timeout:
-                raise NavigationError(f"navigation stalled on scene {current!r} toward {target!r}")
-            if self.settle_ms and dwell < self.settle_ms:
-                return NavigationState.WAITING
+        if not act:
+            return NavigationState.WAITING
+        dwell = now - context.route_scene[1]
+        if self.scene_stall_timeout is not None and dwell > self.scene_stall_timeout:
+            raise NavigationError(f"navigation stalled on scene {current!r} toward {target!r}")
+        if self.settle_ms and dwell < self.settle_ms:
+            return NavigationState.WAITING
 
         visited = {current}
         pending = deque((neighbor, action) for neighbor, action in self._links[current])
@@ -250,6 +249,7 @@ class RoutedTaskHandler(Generic[ContextT]):
             context.route_ready = True
             context.route_steps = 0
             context.route_started_ms = None
+            context.route_scene = None
         return self.handler(tick)
 
 

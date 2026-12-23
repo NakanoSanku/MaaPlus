@@ -225,7 +225,7 @@ app.run(interval=300)
 
 ### 5.1 识别与单帧缓存（`Tick`）
 - `tick.match(locator)`：同一帧内按 locator 身份缓存结果，多次调用不会重复识别；传入 `fresh=True` 可强制重跑。
-- `tick.match_any(a, b, c)`：按顺序短路匹配，返回第一个命中的 `(locator, MatchResult)` 或 `None`。
+- `tick.match_any(a, b, c)`：按顺序短路匹配，返回第一个命中的 `(传入项, MatchResult)` 或 `None`，可混用 `Locator` 和 `Button`。
 - `tick.match_all(a, b)`：全部命中时返回 `tuple[MatchResult, ...]`，否则短路返回 `None`。
 - `MatchResult` 可直接作为布尔值判断（`if res := tick.match(...): res.click()`）。
 - `tick.click_on(button_or_locator, cooldown=..., target=...)` 与 `tick.click_first(a, b, ...)` 同时支持 `Locator` 和 `Button`（`Button.cooldown_ms` 也支持阶梯退避序列），返回三态 `ClickStatus`（`MISSED` / `COOLING` / `CLICKED`）：布尔值仅在实际点击（`CLICKED`）时为真；若需要区分“命中但在冷却中（拦截后续分支但不推进业务状态）”和“未命中”，检查 `.matched` / `.cooling` / `.clicked`。
@@ -233,7 +233,7 @@ app.run(interval=300)
 - 自定义 `FrameMatcher` 实现 `match_frame(image)`，返回绝对坐标 `(x, y, width, height)` 或 `None`。与原生定位器共享缓存、活跃度、冷却和 Debug 取证，声明 `roi` 后也会绘制搜索区域。`maaplus.vision` 提供多点找色 `PixelPattern` 与灰度预剪枝单命中模板 `TemplatePresence`。`UI` 子类同时自动注册 `Button` 与元组/列表容器中的定位器。
 
 ### 5.2 冷却、状态与执行时钟
-- `tick.state_of(StateClass)`：返回本次任务执行独享的状态对象；内置通用 `PhaseState` 可直接按 `tick.elapsed_ms()` 跟踪阶段耗时与无进展时长。
+- `tick.state_of(StateClass)`：返回本次任务执行独享的状态对象；内置通用 `PhaseState` 可直接按 `tick.elapsed_ms()` 跟踪阶段耗时与无进展时长，嵌套流程用 `MyState.start(tick)` 从当前时刻起算。
 - `tick.steady(key, value, frames=2, equals=...)` 与 `tick.sustained(key, active, duration)`：执行作用域防抖与持续时长确认（`value is None` 严格清零计数）。
 - `stall_timeout`（`app.task(..., stall_timeout=...)`）：业务 `handler` 连续这么久**既没有任何 `match` 命中、也没有点击/滑动**就抛 `TaskTimeoutError`。合法等待服务器冷却时返回 `CONTINUE.wait(ms)` 可显式免除本次停滞累计。反过来，奖励弹窗一直点不掉时每帧都有命中，返回 `CONTINUE.stalled(ms)` 可把这一帧计入停滞。`tick.report_progress(...)` 会重新计时。
 - `app.watch_frozen(timeout, exclude_tasks=...)`：客户端卡死时画面不动，但图标仍能命中，`stall_timeout` 发现不了。画面连续这么久没有可见变化时，同样抛 `TaskTimeoutError`，免除规则与 `stall_timeout` 一致；会长时间停在静止房间的任务用 `exclude_tasks` 排除。
@@ -255,7 +255,7 @@ app.run(interval=300)
 ### 5.4 无状态场景导航（`GraphNavigator`）
 - 只需声明“如何识别每个场景（`.scene()`）”和“相邻场景怎么跳（`.link()`）”，框架内部自动做 BFS 最短路径导航，每帧只执行一步。
 - 到达目标后 `execution.route_ready` 变为 `True`，后续帧直接交给业务 `handler`（允许任务自由进入战斗、结算等私有子状态）；一旦任务被抢占或 Guard 返回 `GuardResult.INVALIDATE`，`route_ready` 自动清零，恢复时重新导航回目标场景。
-- 设置 `GraphNavigator(action_cooldown=1000, settle_ms=250, scene_stall_timeout=10_000)` 可防止切屏动画期间误点并检测单场景停滞；提供 `outgoing(scene)`、`path(src, dst)`、`can_reach(src, dst)` 拓扑查询，`detect(tick)` 在同一帧内自动缓存。
+- 设置 `GraphNavigator(action_cooldown=1000, settle_ms=250, scene_stall_timeout=10_000)` 可防止切屏动画期间误点并检测单场景停滞；`ensure(target, tick, accept=(...))` 让几个场景都算就绪，导航仍只走向 `target`；`act=False` 只观察不操作，用于等待用户或游戏离开当前场景。提供 `outgoing(scene)`、`path(src, dst)`、`can_reach(src, dst)` 拓扑查询，`detect(tick)` 在同一帧内自动缓存。
 
 ### 5.5 拟人化与截屏容错
 - `InteractionConfig.human()`：开箱即用的拟人预设（高斯落点分布、正态按压时长、贝塞尔滑动轨迹）。

@@ -5,12 +5,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum, auto
 from time import monotonic
-from typing import Any, TypeAlias, TypeVar
+from typing import Any, Generic, TypeAlias, TypeVar
 
 from .tick import Tick
 from .timing import Timing, resolve as resolve_timing
 
 StateT = TypeVar("StateT")
+PhaseT = TypeVar("PhaseT")
+PhaseStateT = TypeVar("PhaseStateT", bound="PhaseState[Any]")
 
 
 class TaskResult(Enum):
@@ -105,6 +107,8 @@ class ExecutionContext:
     route_steps: int = 0
     # Measured on ``elapsed_ms``, so pauses and preemption do not count against navigation.
     route_started_ms: float | None = None
+    # Scene a navigator last observed on this route, and since when. ``None`` until it looked.
+    route_scene: tuple[object, float] | None = None
     excluded_seconds: float = field(default=0.0, init=False, repr=False)
     _excluded_since: float | None = field(default=None, init=False, repr=False)
     _guard_held: bool = field(default=False, init=False, repr=False)
@@ -157,6 +161,7 @@ class ExecutionContext:
         self.route_ready = False
         self.route_steps = 0
         self.route_started_ms = None
+        self.route_scene = None
         # The screen may have changed while another owner had the UI, so earlier
         # action pacing no longer describes it.
         self._cooldowns.clear()
@@ -172,21 +177,33 @@ class ExecutionContext:
 
 
 @dataclass(slots=True)
-class PhaseState:
-    """Reusable per-execution phase tracker built on ``tick.elapsed_ms()``."""
+class PhaseState(Generic[PhaseT]):
+    """Reusable per-execution phase tracker built on ``tick.elapsed_ms()``.
 
-    phase: Any = None
+    Subclass it with ``PhaseState[MyPhase]`` and give ``phase`` its initial value.
+    """
+
+    phase: PhaseT = None  # type: ignore[assignment]
     phase_started_ms: float = 0.0
     last_progress_ms: float = 0.0
 
-    def enter(self, phase: Any, tick: Tick) -> None:
-        now = tick.elapsed_ms()
+    @classmethod
+    def start(cls: type[PhaseStateT], tick: Tick) -> PhaseStateT:
+        """Create a state whose clocks start now, for a workflow nested in a running task."""
+        state = cls()
+        state.enter(state.phase, tick)
+        return state
+
+    def enter(self, phase: PhaseT, tick: Tick) -> None:
         self.phase = phase
-        self.phase_started_ms = now
-        self.last_progress_ms = now
+        self.restart_clock(tick)
         self.on_enter(phase, tick)
 
-    def on_enter(self, phase: Any, tick: Tick) -> None:
+    def restart_clock(self, tick: Tick, *, since_ms: float | None = None) -> None:
+        """Restart the phase and progress clocks, optionally from an earlier ``elapsed_ms()``."""
+        self.phase_started_ms = self.last_progress_ms = tick.elapsed_ms() if since_ms is None else since_ms
+
+    def on_enter(self, phase: PhaseT, tick: Tick) -> None:
         """Override in subclasses to clear per-phase scratch fields on entry."""
 
     def progressed(self, tick: Tick) -> None:

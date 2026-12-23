@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 StateT = TypeVar("StateT")
 ValueT = TypeVar("ValueT")
+ItemT = TypeVar("ItemT", bound="Locator | Button")
 CooldownDelay: TypeAlias = Timing | timedelta | Sequence[Timing | timedelta]
 # Namespace for cooldown keys derived from an object's identity.
 _BY_IDENTITY = object()
@@ -161,17 +162,18 @@ class Tick:
             self.context._wall_cooldowns.pop(key, None)
         return result
 
-    def match_any(self, *locators: Locator) -> tuple[Locator, MatchResult] | None:
-        """Return the first locator that hits, with its result, or ``None`` when none do.
+    def match_any(self, *items: ItemT) -> tuple[ItemT, MatchResult] | None:
+        """Return the first locator or ``Button`` that hits, with its result, or ``None``.
 
-        Locators are tried in argument order and matching stops at the first hit.
+        Items are tried in argument order and matching stops at the first hit. The item comes
+        back as passed in, so a button can be pressed later in the same tick.
         """
-        if not locators:
+        if not items:
             raise ValueError("match_any requires at least one locator")
-        for locator in locators:
-            result = self.match(locator)
+        for item in items:
+            result = self.match(item.locator if isinstance(item, Button) else item)
             if result.hit:
-                return locator, result
+                return item, result
         return None
 
     def match_all(self, *locators: Locator) -> tuple[MatchResult, ...] | None:
