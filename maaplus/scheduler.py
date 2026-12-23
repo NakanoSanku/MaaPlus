@@ -12,7 +12,14 @@ from typing import Any
 from .chain import ChainTimeoutError, TaskChain
 from .debug import Debug
 from .events import EventKind, EventListener, SchedulerEvent
-from .guard import Guard, GuardAbort, GuardAbortError, GuardLoopError, GuardResult
+from .guard import (
+    Guard,
+    GuardAbort,
+    GuardAbortError,
+    GuardIntercept,
+    GuardLoopError,
+    GuardResult,
+)
 from .interaction import InteractionConfig
 from .log import current_instance, get_logger
 from .routing import RoutedTaskHandler
@@ -77,6 +84,7 @@ class Scheduler:
         "_guard_streaks",
         "_guard_last_checked",
         "_guard_cooldowns",
+        "_guards_engaged",
         "_idle_watch_interval",
         "_idle_error",
         "_idle_error_signature",
@@ -116,6 +124,8 @@ class Scheduler:
         self._guard_streaks: dict[Guard, int] = {}
         self._guard_last_checked: dict[Guard, float] = {}
         self._guard_cooldowns: dict[Guard, float] = {}
+        # ``before_input`` guards whose latest evaluation consumed its frame.
+        self._guards_engaged: set[Guard] = set()
         self._idle_watch_interval: int | None = None
         self._idle_error: Exception | None = None
         self._idle_error_signature: tuple[type[Exception], str] | None = None
@@ -274,6 +284,7 @@ class Scheduler:
             self._guard_streaks.pop(guard, None)
             self._guard_last_checked.pop(guard, None)
             self._guard_cooldowns.pop(guard, None)
+            self._guards_engaged.discard(guard)
             self._condition.notify_all()
         return True
 
@@ -646,16 +657,21 @@ class Scheduler:
                 _on_progress=_report_progress,
             )
             guard_started = monotonic()
-            decision = self._run_guards(task.name, tick, execution)
-            with self._condition:
-                if decision is GuardResult.HOLD:
-                    # Include capture and guard work, even on the first held frame.
-                    execution._guard_held = True
-                    execution.suspend_timeout(tick_started)
-                elif execution._guard_held:
-                    execution._guard_held = False
-                    if not self._paused and not self._stop_requested:
-                        execution.resume_timeout(monotonic())
+            result: TaskResult | TaskStep | None = None
+            try:
+                decision = self._run_guards(task.name, tick, execution)
+                self._apply_hold(execution, decision, tick_started)
+                if decision is GuardResult.IGNORE:
+                    # Only what the handler itself does counts as its progress.
+                    tick._mark_active(False)
+                    handler_started = monotonic()
+                    result = task.handler(tick)
+            except GuardIntercept as intercepted:
+                decision = intercepted.decision
+                self._apply_hold(execution, decision, tick_started)
+            finally:
+                if getattr(self.runtime, "_before_input", None) is not None:
+                    self.runtime._before_input = None
             if decision is not GuardResult.IGNORE:
                 self._check_timeout(task, execution)
                 guard_elapsed_ms = (monotonic() - guard_started) * 1000
@@ -671,11 +687,6 @@ class Scheduler:
                 # handler was stalled on is no longer what is on screen either.
                 execution.stall_since_ms = None
                 return TaskResult.CONTINUE
-
-            # Only what the handler itself does counts as its progress.
-            tick._mark_active(False)
-            handler_started = monotonic()
-            result = task.handler(tick)
         except Exception:
             logger.exception("task tick failed task=%s", task.name)
             raise
@@ -708,6 +719,17 @@ class Scheduler:
         )
         return result
 
+    def _apply_hold(self, execution: ExecutionContext, decision: GuardResult, since: float) -> None:
+        with self._condition:
+            if decision is GuardResult.HOLD:
+                # Include capture and guard work, even on the first held frame.
+                execution._guard_held = True
+                execution.suspend_timeout(since)
+            elif execution._guard_held:
+                execution._guard_held = False
+                if not self._paused and not self._stop_requested:
+                    execution.resume_timeout(monotonic())
+
     def _run_guards(
         self,
         task_name: str | None,
@@ -724,66 +746,101 @@ class Scheduler:
             return GuardResult.IGNORE
 
         checked: list[Guard] = []
+        skipped: list[Guard] = []
+
+        def before_input() -> None:
+            # Guards may click while settling the frame, so uninstall the hook first.
+            self.runtime._before_input = None
+            for guard in skipped:
+                with self._condition:
+                    self._guard_last_checked[guard] = monotonic()
+                decision = self._evaluate_guard(task_name, guard, guards, tick, execution)
+                if decision is not GuardResult.IGNORE:
+                    raise GuardIntercept(decision)
+
         now = monotonic()
         for guard in guards:
             with self._condition:
                 last_checked = self._guard_last_checked.get(guard)
                 cooldown_until = self._guard_cooldowns.get(guard, 0.0)
-                if cooldown_until > now or (
+                if cooldown_until > now:
+                    continue
+                if (
                     last_checked is not None and now - last_checked < guard.cadence / 1000
+                    and guard not in self._guards_engaged
                 ):
+                    if guard.before_input:
+                        skipped.append(guard)
+                        self.runtime._before_input = before_input
                     continue
                 self._guard_last_checked[guard] = now
             checked.append(guard)
-            raw_decision = guard.handler(tick)
-            if isinstance(raw_decision, GuardAbort):
-                raise self._guard_abort(
-                    task_name, guard, reason=raw_decision.reason, data=raw_decision.data,
-                )
-            if raw_decision is None or raw_decision is False:
-                decision = GuardResult.IGNORE
-            elif raw_decision is True:
-                decision = GuardResult.HANDLED
-            else:
-                decision = raw_decision
-            if not isinstance(decision, GuardResult):
-                raise TypeError(
-                    f"Guard {guard.name!r} handler must return GuardResult, GuardAbort, bool, or None; "
-                    f"got {type(raw_decision).__name__}"
-                )
-
-            if decision is GuardResult.IGNORE:
-                continue
-            if decision is GuardResult.ABORT:
-                raise self._guard_abort(task_name, guard)
-
-            with self._condition:
-                attempts = self._guard_streaks.get(guard, 0) + 1
-                self._guard_streaks[guard] = attempts
-                for other in guards:
-                    if other is not guard:
-                        self._guard_streaks[other] = 0
-            if guard.max_consecutive is not None and attempts > guard.max_consecutive:
-                with self._condition:
-                    self._guard_streaks[guard] = 0
-                raise GuardLoopError(guard.name, attempts)
-
-            if decision is GuardResult.INVALIDATE:
-                execution.invalidate_route()
-            if guard.cooldown:
-                with self._condition:
-                    self._guard_cooldowns[guard] = monotonic() + guard.cooldown / 1000
-            self._emit(
-                EventKind.GUARD_HELD if decision is GuardResult.HOLD else EventKind.GUARD_HANDLED,
-                task_name=task_name,
-                guard_name=guard.name,
-            )
-            return decision
+            decision = self._evaluate_guard(task_name, guard, guards, tick, execution)
+            if decision is not GuardResult.IGNORE:
+                return decision
 
         with self._condition:
             for guard in checked:
                 self._guard_streaks[guard] = 0
         return GuardResult.IGNORE
+
+    def _evaluate_guard(
+        self,
+        task_name: str | None,
+        guard: Guard,
+        guards: tuple[Guard, ...],
+        tick: Tick,
+        execution: ExecutionContext,
+    ) -> GuardResult:
+        """Run one guard on this screenshot and apply the consequences of its decision."""
+        raw_decision = guard.handler(tick)
+        if isinstance(raw_decision, GuardAbort):
+            raise self._guard_abort(
+                task_name, guard, reason=raw_decision.reason, data=raw_decision.data,
+            )
+        if raw_decision is None or raw_decision is False:
+            decision = GuardResult.IGNORE
+        elif raw_decision is True:
+            decision = GuardResult.HANDLED
+        else:
+            decision = raw_decision
+        if not isinstance(decision, GuardResult):
+            raise TypeError(
+                f"Guard {guard.name!r} handler must return GuardResult, GuardAbort, bool, or None; "
+                f"got {type(raw_decision).__name__}"
+            )
+
+        if decision is GuardResult.IGNORE:
+            with self._condition:
+                self._guards_engaged.discard(guard)
+            return decision
+        if decision is GuardResult.ABORT:
+            raise self._guard_abort(task_name, guard)
+
+        with self._condition:
+            if guard.before_input:
+                self._guards_engaged.add(guard)
+            attempts = self._guard_streaks.get(guard, 0) + 1
+            self._guard_streaks[guard] = attempts
+            for other in guards:
+                if other is not guard:
+                    self._guard_streaks[other] = 0
+        if guard.max_consecutive is not None and attempts > guard.max_consecutive:
+            with self._condition:
+                self._guard_streaks[guard] = 0
+            raise GuardLoopError(guard.name, attempts)
+
+        if decision is GuardResult.INVALIDATE:
+            execution.invalidate_route()
+        if guard.cooldown:
+            with self._condition:
+                self._guard_cooldowns[guard] = monotonic() + guard.cooldown / 1000
+        self._emit(
+            EventKind.GUARD_HELD if decision is GuardResult.HOLD else EventKind.GUARD_HANDLED,
+            task_name=task_name,
+            guard_name=guard.name,
+        )
+        return decision
 
     def _guard_abort(
         self, task_name: str | None, guard: Guard, *, reason: str = "", data: Any = None,
@@ -1146,7 +1203,13 @@ class Scheduler:
                 tick = Tick(
                     runtime=self.runtime, image=self.runtime.screenshot(), execution=execution,
                 )
-                self._run_guards(None, tick, execution)
+                try:
+                    self._run_guards(None, tick, execution)
+                except GuardIntercept:
+                    pass  # A higher-priority guard took this frame instead.
+                finally:
+                    if getattr(self.runtime, "_before_input", None) is not None:
+                        self.runtime._before_input = None
         except Exception as exc:
             with self._condition:
                 signature = (type(exc), str(exc))

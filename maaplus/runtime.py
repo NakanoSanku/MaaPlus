@@ -175,7 +175,7 @@ class Runtime:
     __slots__ = (
         "tasker", "controller", "resource", "interaction", "debug", "on_screencap_error",
         "screencap_timeout", "on_frame", "input_gate",
-        "_last_input_end", "_last_point", "_closed",
+        "_last_input_end", "_last_point", "_closed", "_before_input",
     )
 
     def __init__(
@@ -206,6 +206,8 @@ class Runtime:
         self._last_input_end: float | None = None
         self._last_point: Point | None = None
         self._closed = False
+        # Set by the scheduler while guards still owe this tick's screenshot a check.
+        self._before_input: Callable[[], None] | None = None
 
     @classmethod
     def from_maa(
@@ -574,6 +576,8 @@ class Runtime:
     def _wait_action_interval(self, next_point: Point | None = None) -> bool:
         if not self._input_allowed():
             return False
+        if self._before_input is not None:
+            self._before_input()
         if self._last_input_end is None:
             return True
 

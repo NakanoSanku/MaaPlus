@@ -183,7 +183,7 @@ class App(Generic[ContextT]):
         self, name: str, handler: GuardHandler, *, priority: int = 0,
         max_consecutive: int | None = 3, cadence: int | timedelta = 0,
         cooldown: int | timedelta = 0, tasks: Collection[str] | None = None,
-        exclude_tasks: Collection[str] | None = None,
+        exclude_tasks: Collection[str] | None = None, before_input: bool = False,
     ) -> Guard: ...
 
     @overload
@@ -191,7 +191,7 @@ class App(Generic[ContextT]):
         self, name: str, handler: None = None, *, priority: int = 0,
         max_consecutive: int | None = 3, cadence: int | timedelta = 0,
         cooldown: int | timedelta = 0, tasks: Collection[str] | None = None,
-        exclude_tasks: Collection[str] | None = None,
+        exclude_tasks: Collection[str] | None = None, before_input: bool = False,
     ) -> Callable[[GuardHandler], Guard]: ...
 
     def guard(
@@ -204,11 +204,13 @@ class App(Generic[ContextT]):
         cadence: int | timedelta = 0,
         cooldown: int | timedelta = 0,
         tasks: Collection[str] | None = None,
-        exclude_tasks: Collection[str] | None = None,
+        exclude_tasks: Collection[str] | None = None, before_input: bool = False,
     ) -> Guard | Callable[[GuardHandler], Guard]:
         """Register one global guard checked before routed task handlers.
 
         ``tasks`` limits the guard to the named tasks and ``exclude_tasks`` skips it for them.
+        ``before_input`` makes a guard thinned out by ``cadence`` check the current screenshot
+        before the first input of a tick that skipped it.
         """
         cadence_ms = milliseconds(cadence, name="cadence")
         cooldown_ms = milliseconds(cooldown, name="cooldown")
@@ -217,7 +219,7 @@ class App(Generic[ContextT]):
                 return self.guard(
                     name, handler, priority=priority, max_consecutive=max_consecutive,
                     cadence=cadence_ms, cooldown=cooldown_ms, tasks=tasks,
-                    exclude_tasks=exclude_tasks,
+                    exclude_tasks=exclude_tasks, before_input=before_input,
                 )
             return register
         return self.scheduler.add_guard(
@@ -230,6 +232,7 @@ class App(Generic[ContextT]):
                 cooldown=cooldown_ms,
                 tasks=tasks,
                 exclude_tasks=exclude_tasks,
+                before_input=before_input,
             )
         )
 
