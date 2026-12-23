@@ -89,6 +89,43 @@ class RoutingPhaseTests(unittest.TestCase):
         self.assertIs(CONTINUE, handler(self.show(HOME)))
         self.assertEqual(100, handler(self.show()).delay_ms)
 
+    def nearby(self):
+        nav = GraphNavigator[str](nearby_misses=2)
+        nav.scene("dialog", GO, overlay=True)
+        nav.scene("stage", STAGE).scene("home", HOME).scene("hub", HUB).scene("far", BATTLE)
+        nav.scene("lobby", ENTER, shared=True)
+        nav.link("home", "hub", GO).link("hub", "stage", GO).link("stage", "hub", GO)
+        return nav
+
+    def test_nearby_search_checks_neighbors_then_everything_after_two_misses(self):
+        nav, matched = self.nearby(), []
+        self.assertEqual("home", nav.detect(self.show(HOME)))
+        original = self.tick._resolve_match
+        self.tick._resolve_match = lambda locator, image: matched.append(locator) or original(locator, image)
+        self.assertEqual("home", nav.detect(self.show(HOME)))
+        self.assertNotIn(id(BATTLE), [id(item) for item in matched])
+        self.assertEqual([None, None, "far"], [nav.detect(self.show(BATTLE)) for _ in range(3)])
+        searched = []
+        for _ in range(6):
+            matched.clear()
+            nav.detect(self.show())
+            searched.append(any(item is HOME for item in matched))
+        self.assertEqual([False, False, True, False, True, False], searched)
+
+    def test_nearby_search_prefers_overlays_and_pages_registered_ahead(self):
+        nav = self.nearby()
+        self.assertEqual("home", nav.detect(self.show(HOME)))
+        self.assertEqual("dialog", nav.detect(self.show(HOME, GO)))
+        # "stage" is no neighbor of "home", but it is one of "hub" and shows the hub's marker.
+        self.assertEqual("stage", nav.detect(self.show(HUB, STAGE)))
+        self.assertEqual("hub", nav.detect(self.show(HUB)))
+
+    def test_shared_marker_is_only_accepted_by_a_full_search(self):
+        nav = self.nearby()
+        self.assertEqual("home", nav.detect(self.show(HOME)))
+        self.assertEqual([None, None, "lobby", "lobby"], [nav.detect(self.show(ENTER)) for _ in range(4)])
+        self.assertEqual("far", nav.detect(self.show(ENTER, BATTLE)))
+
     def test_nested_phase_starts_and_restarts_on_the_execution_clock(self):
         self.tick.advance(5_000)
         state = Work.start(self.tick)

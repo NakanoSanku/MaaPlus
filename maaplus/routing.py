@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import Enum, auto
@@ -53,6 +53,14 @@ class GraphNavigator(Generic[ContextT]):
 
     An unknown page is the most expensive one: every marker runs and misses. ``unknown_delay``
     lists the waits in milliseconds after consecutive unknown snapshots, the last one repeating.
+
+    Scenes are recognized in registration order, the first hit wins. With many scenes, set
+    ``nearby_misses`` to look for the last recognized scene and its linked neighbors first. Only
+    after that many snapshots without any of them does ``detect()`` search every scene again;
+    until then it reports an unknown page. Declare what registration order alone used to settle:
+    ``overlay`` scenes can cover any page and are always checked first, ``shared`` scenes have a
+    marker that other pages show as well and are only accepted by the full search. A scene is
+    also never accepted before the linked scenes registered ahead of it have missed.
     """
 
     def __init__(
@@ -63,7 +71,11 @@ class GraphNavigator(Generic[ContextT]):
         settle_ms: int | timedelta = 0,
         scene_stall_timeout: int | timedelta | None = None,
         unknown_delay: Sequence[int | timedelta] = (),
+        nearby_misses: int = 0,
     ) -> None:
+        if isinstance(nearby_misses, bool) or not isinstance(nearby_misses, int) or nearby_misses < 0:
+            raise ValueError("nearby_misses must be a non-negative integer")
+        self.nearby_misses = nearby_misses
         self.unknown_delay = tuple(milliseconds(step, name="unknown_delay") for step in unknown_delay)
         self.on_unknown = on_unknown
         self.action_cooldown = milliseconds(action_cooldown, name="action_cooldown")
@@ -74,12 +86,22 @@ class GraphNavigator(Generic[ContextT]):
         )
         self._scenes: dict[ContextT, Locator | Callable[[Tick], bool]] = {}
         self._links: dict[ContextT, list[tuple[ContextT, Locator | Callable[[Tick], object]]]] = {}
+        self._overlays: list[ContextT] = []
+        self._shared: set[ContextT] = set()
+        self._neighbors: dict[ContextT, tuple[ContextT, ...]] = {}
 
     def scene(
         self, scene: ContextT, marker: Locator | Callable[[Tick], bool],
+        *, overlay: bool = False, shared: bool = False,
     ) -> GraphNavigator[ContextT]:
         if scene in self._scenes:
             raise ValueError(f"scene already registered: {scene!r}")
+        if overlay and shared:
+            raise ValueError("an overlay scene needs a marker of its own")
+        if overlay:
+            self._overlays.append(scene)
+        if shared:
+            self._shared.add(scene)
         self._scenes[scene] = marker
         self._links[scene] = []
         return self
@@ -92,6 +114,7 @@ class GraphNavigator(Generic[ContextT]):
         if source == target:
             raise ValueError("a scene cannot link to itself")
         self._links[source].append((target, action))
+        self._neighbors.clear()
         return self
 
     def outgoing(self, scene: ContextT) -> tuple[ContextT, ...]:
@@ -123,19 +146,60 @@ class GraphNavigator(Generic[ContextT]):
         return self.path(source, target) is not None
 
     def detect(self, tick: Tick, *, fresh: bool = False) -> ContextT | None:
-        """Return the first registered scene whose marker hits on this snapshot."""
+        """Return the scene on this snapshot, or ``None``; see the class for the search order."""
         cache = getattr(tick, "_route_cache", None)
         if isinstance(cache, dict) and not fresh and id(self) in cache:
             return cache[id(self)]
-        found: ContextT | None = None
-        for scene, marker in self._scenes.items():
-            hit = marker(tick) if callable(marker) else tick.match(marker)
-            if hit:
-                found = scene
-                break
+        found = self._search_nearby(tick) if self.nearby_misses else self._first(tick, self._scenes)
         if isinstance(cache, dict):
             cache[id(self)] = found
         return found
+
+    def _first(self, tick: Tick, scenes: Iterable[ContextT]) -> ContextT | None:
+        for scene in scenes:
+            marker = self._scenes[scene]
+            if marker(tick) if callable(marker) else tick.match(marker):
+                return scene
+        return None
+
+    def _search_nearby(self, tick: Tick) -> ContextT | None:
+        overlay = self._first(tick, self._overlays)
+        if overlay is not None:
+            return overlay  # The page below stays the one to look for afterwards.
+        memory = tick.context._last_scene
+        last, misses = memory.get(self, (None, 0))
+        if last is not None:
+            found = self._first(tick, self._near(last))
+            if found is not None:
+                # A child page often keeps its parent's marker in view.
+                order = list(self._scenes)
+                ahead = (scene for scene in self._near(found) if order.index(scene) < order.index(found))
+                first = self._first(tick, ahead)
+                found = found if first is None else first
+                memory[self] = found, 0
+                return found
+            if misses < self.nearby_misses:
+                memory[self] = last, misses + 1
+                return None
+        overlays = set(self._overlays)
+        found = self._first(tick, (scene for scene in self._scenes if scene not in overlays))
+        if found is None:
+            if last is not None:
+                memory[self] = last, self.nearby_misses - 1  # Search everything every other time.
+        elif found in self._shared:
+            memory.pop(self, None)
+        else:
+            memory[self] = found, 0
+        return found
+
+    def _near(self, scene: ContextT) -> tuple[ContextT, ...]:
+        """``scene`` and the pages linked to or from it that a nearby search may accept."""
+        if scene not in self._neighbors:
+            linked = {scene, *self.outgoing(scene)}
+            linked.update(source for source in self._scenes if scene in self.outgoing(source))
+            linked -= self._shared.union(self._overlays)
+            self._neighbors[scene] = tuple(item for item in self._scenes if item in linked)
+        return self._neighbors[scene]
 
     def ensure(
         self, target: ContextT, tick: Tick, *, accept: Collection[ContextT] = (), act: bool = True,

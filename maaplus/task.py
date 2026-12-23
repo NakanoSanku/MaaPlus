@@ -112,6 +112,8 @@ class ExecutionContext:
     # Consecutive snapshots without a known scene, and the delay a navigator wants before the next.
     route_unknown: int = 0
     route_delay_ms: int | None = None
+    # Per navigator: the page last recognized and how many snapshots in a row were not near it.
+    _last_scene: dict[object, tuple[Any, int]] = field(default_factory=dict, init=False, repr=False)
     excluded_seconds: float = field(default=0.0, init=False, repr=False)
     _excluded_since: float | None = field(default=None, init=False, repr=False)
     _guard_held: bool = field(default=False, init=False, repr=False)
