@@ -57,6 +57,11 @@ class _Schedule:
     attempt: int = 0
 
 
+# ``watch_frozen()`` compares every 16th pixel; the mean difference that counts as a change.
+_SAMPLE_STEP = 16
+_SAMPLE_CHANGE = 4
+
+
 class Scheduler:
     """Priority scheduler with explicit safe-point cooperative preemption."""
 
@@ -85,6 +90,8 @@ class Scheduler:
         "_guard_last_checked",
         "_guard_cooldowns",
         "_guards_engaged",
+        "_frozen_timeout",
+        "_frozen_exclude",
         "_idle_watch_interval",
         "_idle_error",
         "_idle_error_signature",
@@ -126,6 +133,8 @@ class Scheduler:
         self._guard_cooldowns: dict[Guard, float] = {}
         # ``before_input`` guards whose latest evaluation consumed its frame.
         self._guards_engaged: set[Guard] = set()
+        self._frozen_timeout: int | None = None
+        self._frozen_exclude: frozenset[str] = frozenset()
         self._idle_watch_interval: int | None = None
         self._idle_error: Exception | None = None
         self._idle_error_signature: tuple[type[Exception], str] | None = None
@@ -299,6 +308,25 @@ class Scheduler:
         with self._condition:
             self._idle_watch_interval = interval
             self._condition.notify_all()
+
+    def watch_frozen(self, timeout: int | None, *, exclude_tasks: Collection[str] = ()) -> None:
+        """Fail a task whose picture has not visibly changed for ``timeout`` milliseconds.
+
+        ``stall_timeout`` bounds a task that recognizes nothing. This bounds one that keeps
+        recognizing the same dead screen, such as a hung client. It shares the stall rules:
+        ``wait()`` steps, navigation, holds and ``report_progress()`` restart the clock.
+        ``exclude_tasks`` names tasks that may sit on a still page, such as a waiting room.
+        ``None`` turns the check off.
+        """
+        if timeout is not None and (
+            isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0
+        ):
+            raise ValueError("frozen timeout must be a positive integer in milliseconds or None")
+        if isinstance(exclude_tasks, (str, bytes)):
+            raise TypeError("exclude_tasks must be a collection of task names")
+        with self._condition:
+            self._frozen_timeout = timeout
+            self._frozen_exclude = frozenset(exclude_tasks)
 
     @property
     def idle_error(self) -> Exception | None:
@@ -641,6 +669,7 @@ class Scheduler:
                 )
 
             def _report_progress(completed: int, total: int | None, message: str) -> None:
+                execution.restart_stall()
                 self._emit(
                     EventKind.TASK_PROGRESS,
                     task=task,
@@ -686,6 +715,10 @@ class Scheduler:
                 # against the stale image; the next tick gets a fresh one. Whatever the
                 # handler was stalled on is no longer what is on screen either.
                 execution.stall_since_ms = None
+                if decision is GuardResult.HOLD:
+                    execution.restart_stall()
+                else:
+                    self._check_frozen(task, tick, execution)
                 return TaskResult.CONTINUE
         except Exception:
             logger.exception("task tick failed task=%s", task.name)
@@ -852,22 +885,40 @@ class Scheduler:
         )
         return error
 
-    @staticmethod
-    def _check_stall(
-        task: Task, tick: Tick, execution: ExecutionContext, result: TaskResult | TaskStep,
-    ) -> None:
-        """Fail a task whose handler has neither matched nor acted for ``stall_timeout``."""
-        if task.stall_timeout is None:
+    def _check_frozen(self, task: Task, tick: Tick, execution: ExecutionContext) -> None:
+        """Fail a task whose sampled picture stays the same for the ``watch_frozen()`` limit."""
+        limit = self._frozen_timeout
+        if limit is None or task.name in self._frozen_exclude or getattr(tick.image, "ndim", 0) != 3:
             return
+        now_ms = execution.elapsed_ms(monotonic())
+        sample = tick.image[::_SAMPLE_STEP, ::_SAMPLE_STEP].astype("int16")
+        if execution._still_picture is not None:
+            still, since_ms = execution._still_picture
+            if still.shape == sample.shape and abs(sample - still).mean() < _SAMPLE_CHANGE:
+                if now_ms - since_ms >= limit:
+                    raise TaskTimeoutError(
+                        f"Task {task.name!r} picture has not changed for {now_ms - since_ms:.1f} ms "
+                        f"(watch_frozen {limit} ms)"
+                    )
+                return
+        execution._still_picture = (sample, now_ms)
+
+    def _check_stall(
+        self, task: Task, tick: Tick, execution: ExecutionContext, result: TaskResult | TaskStep,
+    ) -> None:
+        """Fail a task that made no progress for ``stall_timeout``, or whose picture froze."""
         outcome = result.result if isinstance(result, TaskStep) else result
         if outcome is TaskResult.DONE:
             return
-        if isinstance(result, TaskStep) and result.waiting:
-            execution.stall_since_ms = None
-            return
         # Restoring the route is bounded by the navigation timeout instead.
         navigating = isinstance(task.handler, RoutedTaskHandler) and not execution.route_ready
-        if navigating or tick.active:
+        if navigating or (isinstance(result, TaskStep) and result.waiting):
+            execution.restart_stall()
+            return
+        self._check_frozen(task, tick, execution)
+        if task.stall_timeout is None:
+            return
+        if tick.active and not (isinstance(result, TaskStep) and result.stalled):
             execution.stall_since_ms = None
             return
         now_ms = execution.elapsed_ms(monotonic())
@@ -877,7 +928,7 @@ class Scheduler:
         stalled_ms = now_ms - execution.stall_since_ms
         if stalled_ms > task.stall_timeout:
             raise TaskTimeoutError(
-                f"Task {task.name!r} recognized nothing and sent no input for "
+                f"Task {task.name!r} made no progress for "
                 f"{stalled_ms:.1f} ms (stall_timeout {task.stall_timeout} ms)"
             )
 

@@ -235,7 +235,8 @@ app.run(interval=300)
 ### 5.2 冷却、状态与执行时钟
 - `tick.state_of(StateClass)`：返回本次任务执行独享的状态对象；内置通用 `PhaseState` 可直接按 `tick.elapsed_ms()` 跟踪阶段耗时与无进展时长。
 - `tick.steady(key, value, frames=2, equals=...)` 与 `tick.sustained(key, active, duration)`：执行作用域防抖与持续时长确认（`value is None` 严格清零计数）。
-- `stall_timeout`（`app.task(..., stall_timeout=...)`）：业务 `handler` 连续这么久**既没有任何 `match` 命中、也没有点击/滑动**就抛 `TaskTimeoutError`。合法等待服务器冷却时返回 `CONTINUE.wait(ms)` 可显式免除本次停滞累计。
+- `stall_timeout`（`app.task(..., stall_timeout=...)`）：业务 `handler` 连续这么久**既没有任何 `match` 命中、也没有点击/滑动**就抛 `TaskTimeoutError`。合法等待服务器冷却时返回 `CONTINUE.wait(ms)` 可显式免除本次停滞累计。反过来，奖励弹窗一直点不掉时每帧都有命中，返回 `CONTINUE.stalled(ms)` 可把这一帧计入停滞。`tick.report_progress(...)` 会重新计时。
+- `app.watch_frozen(timeout, exclude_tasks=...)`：客户端卡死时画面不动，但图标仍能命中，`stall_timeout` 发现不了。画面连续这么久没有可见变化时，同样抛 `TaskTimeoutError`，免除规则与 `stall_timeout` 一致；会长时间停在静止房间的任务用 `exclude_tasks` 排除。
 - `tick.cooldown(key, delay, clock="execution")`：支持固定间隔或阶梯退避 `(300, 600, 1200)`；`locator` 作 key 时未命中自动重置。在 `GuardResult.HOLD` 冻结业务时钟的守卫内可传 `clock="wall"` 使用单调墙钟。
 - `tick.elapsed_ms()`：当前任务的**纯执行毫秒数**，自动扣除调度器暂停、被抢占和 `GuardResult.HOLD` 时间。
 - `tick.preemption_pending`：布尔值，仅在有更高优先级任务就绪时为 `True`；截屏期间收到 `pause()` / `stop()` 会直接跳过本帧业务 `handler`，不会误触发抢占让出。`app.pause(invalidate_route=True)` 可在手动接管时自动失效路由。
@@ -304,7 +305,7 @@ print(chain.status, chain.completed_cycles)
 | **终止信号** | 返回 `GuardResult.abort("reason", data=...)` | 在 Guard 里抛自定义异常绕开 `GuardAbortError` |
 | **原生缓存** | 信任 `Runtime.screenshot()` 已自动调用 `tasker.clear_cache()` | 为了清缓存或做截屏降级去覆写 `Runtime.screenshot()`（改用 `on_screencap_error`） |
 | **任务状态** | 定义 `@dataclass` 状态类并用 `tick.state_of(MyState)` 取用 | 使用已移除的 `tick.state[...]` / `tick.context.state`，或用模块级全局变量存执行状态 |
-| **卡死检测** | 给长跑任务配 `stall_timeout=timedelta(seconds=60)` | 自己在 `handler` 里维护“多久没识别到东西”的计时器 |
+| **卡死检测** | 给长跑任务配 `stall_timeout=timedelta(seconds=60)` | 自己在 `handler` 或守卫里维护“多久没识别到东西”“画面多久没变”的计时器 |
 | **属性与哈希** | `app.failures` 是属性（tuple），不是方法；MaaFramework Locator 含 `list` 字段不可哈希，勿直接当 `dict` key | 写成 `app.failures()` 或 `{GameUI.BTN: ...}` |
 
 ---

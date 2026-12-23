@@ -274,6 +274,7 @@ class App(Generic[ContextT]):
 
         ``timeout`` bounds the whole execution. ``stall_timeout`` fails it sooner when the handler
         goes that long without a locator hit or an input, which is what a stuck task looks like.
+        Ticks returned as ``CONTINUE.stalled()`` count as such even when something matched.
         """
         if not isinstance(name, str) or not name.strip():
             raise ValueError("task name must be a non-empty string")
@@ -426,6 +427,15 @@ class App(Generic[ContextT]):
             )
         if raise_on_failure:
             self.raise_for_failures()
+
+    def watch_frozen(
+        self, timeout: int | timedelta | None, *, exclude_tasks: Collection[str] = (),
+    ) -> None:
+        """Fail a task whose picture has not visibly changed for this long."""
+        self.scheduler.watch_frozen(
+            None if timeout is None else milliseconds(timeout, name="timeout", positive=True),
+            exclude_tasks=exclude_tasks,
+        )
 
     def pause(self, *, invalidate_route: bool = False) -> None:
         self.scheduler.pause(invalidate_route=invalidate_route)

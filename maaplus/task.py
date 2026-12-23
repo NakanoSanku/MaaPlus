@@ -41,6 +41,16 @@ class TaskResult(Enum):
             raise ValueError("DONE.wait() is invalid: a finished task has no next tick")
         return TaskStep(self, resolve_timing(delay, name="delay"), waiting=True)
 
+    def stalled(self, delay: Timing | timedelta = 0) -> TaskStep:
+        """Return this result as a tick without progress, whatever it matched or tapped.
+
+        A reward that stays up under repeated taps is recognized on every tick, so activity alone
+        would keep resetting ``stall_timeout``. Such ticks count towards it instead.
+        """
+        if self is TaskResult.DONE:
+            raise ValueError("DONE.stalled() is invalid: a finished task has no next tick")
+        return TaskStep(self, resolve_timing(delay, name="delay"), stalled=True)
+
 
 @dataclass(frozen=True, slots=True)
 class TaskStep:
@@ -49,12 +59,15 @@ class TaskStep:
     result: TaskResult
     delay_ms: int
     waiting: bool = False
+    stalled: bool = False
 
     def __post_init__(self) -> None:
         if self.result not in (TaskResult.CONTINUE, TaskResult.YIELD):
             raise ValueError("TaskStep result must be CONTINUE or YIELD")
         if isinstance(self.delay_ms, bool) or not isinstance(self.delay_ms, int) or self.delay_ms < 0:
             raise ValueError("TaskStep delay_ms must be a non-negative integer")
+        if self.waiting and self.stalled:
+            raise ValueError("TaskStep cannot be both waiting and stalled")
 
 
 class TaskStatus(Enum):
@@ -103,6 +116,8 @@ class ExecutionContext:
     _state: dict[object, Any] = field(default_factory=dict, init=False, repr=False)
     # Execution-clock time of the first tick in the current run of ticks without activity.
     stall_since_ms: float | None = field(default=None, init=False, repr=False)
+    # Sampled picture that later ticks are compared with, and when it was first seen.
+    _still_picture: tuple[Any, float] | None = field(default=None, init=False, repr=False)
 
     def state_of(self, factory: type[StateT] | Callable[[], StateT]) -> StateT:
         """Return this execution's state object for ``factory``, creating it on first use.
@@ -148,7 +163,12 @@ class ExecutionContext:
         self._wall_cooldowns.clear()
         self._steady.clear()
         self._sustained.clear()
+        self.restart_stall()
+
+    def restart_stall(self) -> None:
+        """Forget how long the task has gone without progress."""
         self.stall_since_ms = None
+        self._still_picture = None
 
 
 @dataclass(slots=True)
