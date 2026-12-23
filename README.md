@@ -225,7 +225,7 @@ app.run(interval=300)
 
 ### 5.1 识别与单帧缓存（`Tick`）
 - `tick.match(locator)`：同一帧内按 locator 身份缓存结果，多次调用不会重复识别；传入 `fresh=True` 可强制重跑。
-- `tick.match_any(a, b, c)`：按顺序短路匹配，返回第一个命中的 `(传入项, MatchResult)` 或 `None`，可混用 `Locator` 和 `Button`。
+- `tick.match_any(a, b, c)`：按顺序短路匹配，返回第一个命中的 `(locator, MatchResult)` 或 `None`。
 - `tick.match_all(a, b)`：全部命中时返回 `tuple[MatchResult, ...]`，否则短路返回 `None`。
 - `MatchResult` 可直接作为布尔值判断（`if res := tick.match(...): res.click()`）。
 - `tick.click_on(button_or_locator, cooldown=..., target=...)` 与 `tick.click_first(a, b, ...)` 同时支持 `Locator` 和 `Button`（`Button.cooldown_ms` 也支持阶梯退避序列），返回三态 `ClickStatus`（`MISSED` / `COOLING` / `CLICKED`）：布尔值仅在实际点击（`CLICKED`）时为真；若需要区分“命中但在冷却中（拦截后续分支但不推进业务状态）”和“未命中”，检查 `.matched` / `.cooling` / `.clicked`。

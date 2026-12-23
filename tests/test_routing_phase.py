@@ -4,7 +4,7 @@ from enum import Enum, auto
 
 from maa.pipeline import JTemplateMatch
 
-from maaplus import CONTINUE, Button, GraphNavigator, NavigationError, NavigationState, PhaseState
+from maaplus import CONTINUE, GraphNavigator, NavigationError, NavigationState, PhaseState
 from maaplus.routing import routed
 from maaplus.testing import FakeTick
 
@@ -90,13 +90,6 @@ class RoutingPhaseTests(unittest.TestCase):
         state.restart_clock(self.tick, since_ms=5_100)
         self.assertEqual((300, 300), (state.elapsed_ms(self.tick), state.idle_ms(self.tick)))
         self.assertEqual(1, len(state.entered))
-
-    def test_match_any_returns_the_button_that_was_passed(self):
-        button = Button(GO, (1, 2, 3, 4))
-        item, result = self.show(GO, HOME).match_any(HUB, button, HOME)
-        self.assertIs(button, item)
-        self.assertTrue(item.press(self.tick, result))
-        self.assertEqual([(1, 2, 3, 4)], self.tick.area_clicks)
 
 
 if __name__ == "__main__":
