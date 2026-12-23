@@ -194,14 +194,16 @@ class Tick:
         item: Locator | Button,
         cooldown: CooldownDelay | None,
         target: Rect | None,
+        key: object = None,
     ) -> Button:
         if isinstance(item, Button):
             return Button(
                 item.locator,
                 item.target if target is None else target,
                 item.cooldown_ms if cooldown is None else cooldown,
+                item.key if key is None else key,
             )
-        return Button(item, target, 0 if cooldown is None else cooldown)
+        return Button(item, target, 0 if cooldown is None else cooldown, key)
 
     def click_on(
         self,
@@ -209,9 +211,15 @@ class Tick:
         *,
         cooldown: CooldownDelay | None = None,
         target: Rect | None = None,
+        key: object = None,
     ) -> ClickStatus:
-        """Click a hit when ready. Truthy only when input was sent; inspect ``.matched``/``.cooling``."""
-        button = self._resolve_button(locator, cooldown, target)
+        """Click a hit when ready. Truthy only when input was sent; inspect ``.matched``/``.cooling``.
+
+        The cooldown belongs to the locator and restarts whenever it misses, so a control that
+        blinks during an animation can be tapped again at once. Pass ``key`` to pace the action
+        itself: such a cooldown survives misses until ``reset_cooldown(key)``.
+        """
+        button = self._resolve_button(locator, cooldown, target, key)
         result = self.match(button.locator)
         if not result:
             return ClickStatus.MISSED
@@ -222,12 +230,17 @@ class Tick:
         *locators: Locator | Button,
         cooldown: CooldownDelay | None = None,
         target: Rect | None = None,
+        key: object = None,
     ) -> ClickStatus:
-        """Act on the first visible locator/button. A cooling hit still stops lower priorities."""
+        """Act on the first visible locator/button. A cooling hit still stops lower priorities.
+
+        When the items are alternative looks of one action, pass ``key`` so that they share one
+        cooldown. Otherwise the next item can repeat the action as soon as the first one fades.
+        """
         if not locators:
             raise ValueError("click_first requires at least one locator or Button")
         for item in locators:
-            button = self._resolve_button(item, cooldown, target)
+            button = self._resolve_button(item, cooldown, target, key)
             result = self.match(button.locator)
             if result:
                 return ClickStatus.CLICKED if button.press(self, result) else ClickStatus.COOLING
@@ -371,14 +384,18 @@ class Tick:
 
 @dataclass(frozen=True, slots=True)
 class Button:
-    """A locator, optional fixed click area and per-execution action cooldown."""
+    """A locator, optional fixed click area and per-execution action cooldown.
+
+    ``key`` paces the action independently of the locator; see ``Tick.click_on()``.
+    """
 
     locator: Locator
     target: Rect | None = None
     cooldown_ms: CooldownDelay = 0
+    key: object = None
 
     def press(self, tick: Tick, result: MatchResult) -> bool:
-        if not result or not tick.cooldown(self.locator, self.cooldown_ms):
+        if not result or not tick.cooldown(self.locator if self.key is None else self.key, self.cooldown_ms):
             return False
         if self.target is None:
             if not result.click():
