@@ -41,6 +41,19 @@ class RoutingPhaseTests(unittest.TestCase):
         self.tick.advance(after, hits=hits)
         return self.tick
 
+    def test_an_action_that_did_nothing_looks_again_without_a_cooldown(self):
+        calls, results = [], [False, False, True, None]
+
+        def look(tick):
+            calls.append(tick.elapsed_ms())
+            return results[len(calls) - 1]
+
+        nav = (GraphNavigator[str](action_cooldown=1_000).scene("home", HOME).scene("hub", HUB)
+               .link("home", "hub", look))
+        for _ in range(16):
+            nav.ensure("hub", self.show(HOME, after=100))
+        self.assertEqual([100, 200, 300, 1_300], calls)
+
     def test_accepted_scene_is_ready_without_becoming_the_destination(self):
         self.assertIs(READY, self.nav.ensure("hub", self.show(STAGE), accept=("stage",)))
         self.assertIs(NavigationState.FAILED, self.nav.ensure("hub", self.settled(STAGE)))

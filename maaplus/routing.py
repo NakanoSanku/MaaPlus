@@ -48,7 +48,8 @@ class GraphNavigator(Generic[ContextT]):
     A scene transition usually takes longer than one scheduler interval, and the source scene
     stays recognizable while it plays. ``action_cooldown`` stops the same link action from
     being repeated during that time: after it runs once, the navigator only observes until the
-    cooldown has passed. Pacing is per task execution and restarts when the route is
+    cooldown has passed. An action that returns ``False`` did nothing and starts no cooldown, so it
+    can look again on the next tick. Pacing is per task execution and restarts when the route is
     invalidated. The default ``0`` repeats the action on every tick that still shows the source.
 
     An unknown page is the most expensive one: every marker runs and misses. ``unknown_delay``
@@ -250,22 +251,21 @@ class GraphNavigator(Generic[ContextT]):
             visited.add(scene)
             if scene == target:
                 if callable(first_action):
-                    if self._may_act(tick, current, first_action):
-                        first_action(tick)
+                    self._act(tick, current, first_action, lambda: first_action(tick) is not False)
                 elif result := tick.match(first_action):
                     # Only a visible control starts the cooldown.
-                    if self._may_act(tick, current, first_action):
-                        result.click()
+                    self._act(tick, current, first_action, result.click)
                 return NavigationState.WAITING
             pending.extend((neighbor, first_action) for neighbor, _ in self._links[scene])
         return NavigationState.FAILED
 
-    def _may_act(self, tick: Tick, source: ContextT, action: object) -> bool:
-        """Whether the link action leaving ``source`` is outside its cooldown, starting one."""
+    def _act(self, tick: Tick, source: ContextT, action: object, send: Callable[[], bool]) -> None:
+        """Run the link action leaving ``source`` unless it is cooling down."""
         if not self.action_cooldown:
-            return True
+            send()
+            return
         # Keyed by source as well: one control (a shared Back button) may serve several links.
-        return tick.cooldown((self, source, id(action)), self.action_cooldown)
+        tick.paced((self, source, id(action)), self.action_cooldown, send)
 
 
 def _last_scene(context: ExecutionContext) -> str:
