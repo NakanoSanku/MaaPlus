@@ -107,6 +107,15 @@ class Tick:
         """State for this task execution, fresh for each scheduled run."""
         return cast("ExecutionContext", self.execution)
 
+    @property
+    def captured_ms(self) -> float:
+        """When this snapshot was taken, on the clock of ``elapsed_ms()``.
+
+        Guards and earlier matches have already spent time by the moment a handler asks for the
+        time. Aim at anything that moves by this instead.
+        """
+        return self.context._image_ms
+
     def still(self) -> bool:
         """Whether the screen has come to rest since the previous snapshot.
 

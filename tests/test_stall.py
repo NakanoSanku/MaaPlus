@@ -45,6 +45,16 @@ class StallTests(unittest.TestCase):
         self.app.remove_task("work")
         self.assertStalls(lambda tick: CONTINUE.stalled(), stall_timeout=3_000)
 
+    def test_time_spent_since_the_snapshot_does_not_move_its_time(self):
+        def step(tick):
+            taken = tick.captured_ms
+            self.now += .05
+            self.assertEqual(taken, tick.captured_ms)
+            self.assertAlmostEqual(taken + 50, tick.elapsed_ms())
+            return CONTINUE
+
+        self.run_task(step, frames=3)
+
     def test_progress_report_restarts_the_stall_clock(self):
         def step(tick):
             tick.report_progress(1)
