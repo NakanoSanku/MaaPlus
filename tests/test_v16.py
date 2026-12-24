@@ -99,6 +99,20 @@ class V16FeatureTests(unittest.TestCase):
         sleep(0.09)
         self.assertTrue(tick.cooldown("reconnect", 80, clock="wall"))
 
+    def test_sustained_starts_over_after_a_long_silence_only_with_max_gap(self):
+        for max_gap, silence, expected in ((None, 5_000, True), (300, 300, True), (300, 301, False)):
+            with self.subTest(max_gap=max_gap, silence=silence):
+                tick = FakeTick()
+                for _ in range(3):
+                    self.assertFalse(tick.sustained("ready", True, 500, max_gap=max_gap))
+                    tick.advance(100)
+                tick.advance(silence - 100)
+                self.assertEqual(expected, tick.sustained("ready", True, 500, max_gap=max_gap))
+                tick.advance(300)
+                self.assertEqual(expected, tick.sustained("ready", True, 500, max_gap=max_gap))
+                tick.advance(200)
+                self.assertTrue(tick.sustained("ready", True, 500, max_gap=max_gap))
+
     def test_steady_resets_strictly_on_none_and_sustained_tracks_elapsed_ms(self):
         tick = FakeTick()
         self.assertIsNone(tick.steady("val", "A", frames=2))

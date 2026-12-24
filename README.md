@@ -235,7 +235,7 @@ app.run(interval=300)
 
 ### 5.2 冷却、状态与执行时钟
 - `tick.state_of(StateClass)`：返回本次任务执行独享的状态对象；内置通用 `PhaseState` 可直接按 `tick.elapsed_ms()` 跟踪阶段耗时与无进展时长，嵌套流程用 `MyState.start(tick)` 从当前时刻起算。
-- `tick.steady(key, value, frames=2, equals=...)` 与 `tick.sustained(key, active, duration)`：执行作用域防抖与持续时长确认（`value is None` 严格清零计数）。
+- `tick.steady(key, value, frames=2, equals=...)` 与 `tick.sustained(key, active, duration, max_gap=None)`：执行作用域防抖与持续时长确认（`value is None` 严格清零计数；两次调用相隔超过 `max_gap` 毫秒时重新计时）。
 - `stall_timeout`（`app.task(..., stall_timeout=...)`）：业务 `handler` 连续这么久**既没有任何 `match` 命中、也没有点击/滑动**就抛 `TaskTimeoutError`。合法等待服务器冷却时返回 `CONTINUE.wait(ms)` 可显式免除本次停滞累计。反过来，奖励弹窗一直点不掉时每帧都有命中，返回 `CONTINUE.stalled(ms)` 可把这一帧计入停滞。`tick.report_progress(...)` 会重新计时。
 - `app.watch_frozen(timeout, exclude_tasks=...)`：客户端卡死时画面不动，但图标仍能命中，`stall_timeout` 发现不了。画面连续这么久没有可见变化时，同样抛 `TaskTimeoutError`，免除规则与 `stall_timeout` 一致；会长时间停在静止房间的任务用 `exclude_tasks` 排除。
 - `tick.cooldown(key, delay, clock="execution")`：支持固定间隔或阶梯退避 `(300, 600, 1200)`；`locator` 作 key 时未命中自动重置；按钮会在动画中闪烁，或几个按钮是同一动作的不同外观时，用 `click_on(..., key="exit")` / `click_first(a, b, key="exit")` 按动作共用冷却，未命中不重置。在 `GuardResult.HOLD` 冻结业务时钟的守卫内可传 `clock="wall"` 使用单调墙钟。

@@ -121,7 +121,8 @@ class ExecutionContext:
     _cooldowns: dict[object, _Cooldown] = field(default_factory=dict, init=False, repr=False)
     _wall_cooldowns: dict[object, _Cooldown] = field(default_factory=dict, init=False, repr=False)
     _steady: dict[object, tuple[Any, int]] = field(default_factory=dict, init=False, repr=False)
-    _sustained: dict[object, float] = field(default_factory=dict, init=False, repr=False)
+    # When each condition began to hold and when it was last seen to.
+    _sustained: dict[object, tuple[float, float]] = field(default_factory=dict, init=False, repr=False)
     # One object per state factory, created on first use; see ``state_of()``.
     _state: dict[object, Any] = field(default_factory=dict, init=False, repr=False)
     # Execution-clock time of the first tick in the current run of ticks without activity.

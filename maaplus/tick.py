@@ -347,8 +347,13 @@ class Tick:
         store[index] = (value, count)
         return value if count >= frames else None
 
-    def sustained(self, key: object, active: bool, duration: Timing | timedelta) -> bool:
-        """Return True once ``active`` stays continuously True for ``duration`` ms on ``elapsed_ms``."""
+    def sustained(
+        self, key: object, active: bool, duration: Timing | timedelta, *, max_gap: float | None = None,
+    ) -> bool:
+        """Return True once ``active`` stays continuously True for ``duration`` ms on ``elapsed_ms``.
+
+        Time between two calls counts as active. With ``max_gap``, a longer silence starts over.
+        """
         index = _cooldown_key(key)
         store = self.context._sustained
         if not active:
@@ -356,7 +361,10 @@ class Tick:
             return False
         limit_ms = resolve_timing(duration, name="duration")
         now = self.elapsed_ms()
-        started = store.setdefault(index, now)
+        started, seen = store.get(index, (now, now))
+        if max_gap is not None and now - seen > max_gap:
+            started = now
+        store[index] = started, now
         return now - started >= limit_ms
 
     def report_progress(self, completed: int, total: int | None = None, message: str = "") -> None:
