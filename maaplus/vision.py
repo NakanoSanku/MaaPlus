@@ -18,6 +18,23 @@ if TYPE_CHECKING:
     from .tick import Tick
 
 
+# A page change or a fade alters 50 to 100 % of the screen between two snapshots, an animated page
+# at rest rarely more than a quarter.
+STILL_AREA = 1 / 3
+
+
+def changed_area(before: np.ndarray, image: np.ndarray, levels: float = 2) -> float:
+    """The share of a 16×9 grid whose mean colour differs by more than ``levels`` between two frames."""
+    if before.shape != image.shape or image.shape[0] < 72 or image.shape[1] < 128:
+        return float(before.shape != image.shape or not np.array_equal(before, image))
+    height, width = image.shape[0] // 72 * 8, image.shape[1] // 128 * 8
+    grids = (
+        frame[:height * 9:8, :width * 16:8].reshape(9, height // 8, 16, width // 8, -1).mean((1, 3), np.float32)
+        for frame in (before, image)
+    )
+    return float((np.abs(next(grids) - next(grids)).max(axis=-1) > levels).mean())
+
+
 @dataclass(frozen=True, slots=True)
 class PixelPattern:
     """Match a small set of relative RGB samples in one existing BGR frame."""

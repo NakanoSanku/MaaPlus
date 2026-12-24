@@ -2,6 +2,7 @@ import unittest
 from dataclasses import dataclass
 from enum import Enum, auto
 
+import numpy as np
 from maa.pipeline import JTemplateMatch
 
 from maaplus import CONTINUE, GraphNavigator, NavigationError, NavigationState, PhaseState
@@ -53,6 +54,32 @@ class RoutingPhaseTests(unittest.TestCase):
         for _ in range(16):
             nav.ensure("hub", self.show(HOME, after=100))
         self.assertEqual([100, 200, 300, 1_300], calls)
+
+    def test_a_page_at_rest_is_acted_on_before_the_settle_time(self):
+        def page(level):
+            return np.full((720, 1280, 3), level, np.uint8)
+
+        nav = GraphNavigator[str](settle_ms=250).scene("home", HOME).scene("hub", HUB).link("home", "hub", GO)
+        for levels, taps in (((90, 90), 1), ((40, 90), 0), ((40, 90, 90), 1)):
+            with self.subTest(levels=levels):
+                tick = FakeTick(hits=[HOME, GO])
+                for level in levels:
+                    nav.ensure("hub", tick.advance(60, image=page(level)))
+                self.assertEqual(taps, len(tick.clicks))
+
+    def test_a_lost_tap_is_repeated_early_unless_the_picture_is_frozen(self):
+        nav = (GraphNavigator[str](action_cooldown=1_800, retry_ms=1_200)
+               .scene("home", HOME).scene("hub", HUB).link("home", "hub", GO))
+        for name, change, taps in (("alive", 80, [100, 1_300]), ("other page", 1_280, [100, 1_300]), ("frozen", 0, [100, 1_900])):
+            with self.subTest(name):
+                tick, seen = FakeTick(hits=[HOME, GO]), []
+                for step in range(20):
+                    image = np.full((720, 1280, 3), 90, np.uint8)
+                    image[:, :change] += min(step, 1) * 20
+                    nav.ensure("hub", tick.advance(100, image=image))
+                    if len(tick.clicks) > len(seen):
+                        seen.append(tick.elapsed_ms())
+                self.assertEqual(taps, seen)
 
     def test_accepted_scene_is_ready_without_becoming_the_destination(self):
         self.assertIs(READY, self.nav.ensure("hub", self.show(STAGE), accept=("stage",)))
@@ -123,7 +150,7 @@ class RoutingPhaseTests(unittest.TestCase):
             matched.clear()
             nav.detect(self.show())
             searched.append(any(item is HOME for item in matched))
-        self.assertEqual([False, False, True, False, True, False], searched)
+        self.assertEqual([False, False, True, False, False, True], searched)
 
     def test_nearby_search_prefers_overlays_and_pages_registered_ahead(self):
         nav = self.nearby()

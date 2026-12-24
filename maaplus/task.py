@@ -123,6 +123,11 @@ class ExecutionContext:
     _steady: dict[object, tuple[Any, int]] = field(default_factory=dict, init=False, repr=False)
     # When each condition began to hold and when it was last seen to.
     _sustained: dict[object, tuple[float, float]] = field(default_factory=dict, init=False, repr=False)
+    # The two latest snapshots, for ``Tick.still()``.
+    _image: Any = field(default=None, init=False, repr=False)
+    _previous_image: Any = field(default=None, init=False, repr=False)
+    # The last navigation tap: its cooldown key, what the screen showed, and when it was sent.
+    _route_tap: tuple[object, Any, float] | None = field(default=None, init=False, repr=False)
     # One object per state factory, created on first use; see ``state_of()``.
     _state: dict[object, Any] = field(default_factory=dict, init=False, repr=False)
     # Execution-clock time of the first tick in the current run of ticks without activity.
@@ -176,6 +181,7 @@ class ExecutionContext:
         self._wall_cooldowns.clear()
         self._steady.clear()
         self._sustained.clear()
+        self._image = self._previous_image = self._route_tap = None
         self.restart_stall()
 
     def restart_stall(self) -> None:

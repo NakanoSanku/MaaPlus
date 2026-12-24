@@ -13,6 +13,7 @@ from .locator import Locator
 from .log import get_logger
 from .tick import Tick
 from .timing import milliseconds
+from .vision import changed_area
 
 ContextT = TypeVar("ContextT")
 TargetT = TypeVar("TargetT", contravariant=True)
@@ -51,6 +52,11 @@ class GraphNavigator(Generic[ContextT]):
     cooldown has passed. An action that returns ``False`` did nothing and starts no cooldown, so it
     can look again on the next tick. Pacing is per task execution and restarts when the route is
     invalidated. The default ``0`` repeats the action on every tick that still shows the source.
+    ``retry_ms`` shortens that for a page that is alive and at rest again, so either the tap was
+    lost or it led to another page of the same scene. A frozen picture may only be lagging and
+    waits for the cooldown.
+
+    ``settle_ms`` holds the first action on a scene until the picture is at rest, at most that long.
 
     An unknown page is the most expensive one: every marker runs and misses. ``unknown_delay``
     lists the waits in milliseconds after consecutive unknown snapshots, the last one repeating.
@@ -58,7 +64,7 @@ class GraphNavigator(Generic[ContextT]):
     Scenes are recognized in registration order, the first hit wins. With many scenes, set
     ``nearby_misses`` to look for the last recognized scene and its linked neighbors first. Only
     after that many snapshots without any of them does ``detect()`` search every scene again;
-    until then it reports an unknown page. Declare what registration order alone used to settle:
+    until then, and between two such searches, it reports an unknown page. Declare what registration order alone used to settle:
     ``overlay`` scenes can cover any page and are always checked first, ``shared`` scenes have a
     marker that other pages show as well and are only accepted by the full search. A scene is
     also never accepted before the linked scenes registered ahead of it have missed.
@@ -69,6 +75,7 @@ class GraphNavigator(Generic[ContextT]):
         *,
         on_unknown: Callable[[Tick], None] | None = None,
         action_cooldown: int | timedelta = 0,
+        retry_ms: int | timedelta | None = None,
         settle_ms: int | timedelta = 0,
         scene_stall_timeout: int | timedelta | None = None,
         unknown_delay: Sequence[int | timedelta] = (),
@@ -80,6 +87,7 @@ class GraphNavigator(Generic[ContextT]):
         self.unknown_delay = tuple(milliseconds(step, name="unknown_delay") for step in unknown_delay)
         self.on_unknown = on_unknown
         self.action_cooldown = milliseconds(action_cooldown, name="action_cooldown")
+        self.retry_ms = None if retry_ms is None else milliseconds(retry_ms, name="retry_ms", positive=True)
         self.settle_ms = milliseconds(settle_ms, name="settle_ms")
         self.scene_stall_timeout = (
             None if scene_stall_timeout is None
@@ -191,7 +199,7 @@ class GraphNavigator(Generic[ContextT]):
         found = self._first(tick, (scene for scene in self._scenes if scene not in overlays))
         if found is None:
             if last is not None:
-                memory[self] = last, self.nearby_misses - 1  # Search everything every other time.
+                memory[self] = last, 0
         elif found in self._shared:
             memory.pop(self, None)
         else:
@@ -239,7 +247,7 @@ class GraphNavigator(Generic[ContextT]):
         dwell = now - context.route_scene[1]
         if self.scene_stall_timeout is not None and dwell > self.scene_stall_timeout:
             raise NavigationError(f"navigation stalled on scene {current!r} toward {target!r}")
-        if self.settle_ms and dwell < self.settle_ms:
+        if self.settle_ms and dwell < self.settle_ms and not (dwell and tick.still()):
             return NavigationState.WAITING
 
         visited = {current}
@@ -265,7 +273,13 @@ class GraphNavigator(Generic[ContextT]):
             send()
             return
         # Keyed by source as well: one control (a shared Back button) may serve several links.
-        tick.paced((self, source, id(action)), self.action_cooldown, send)
+        key, context, now = (self, source, id(action)), tick.context, tick.elapsed_ms()
+        if self.retry_ms is not None and context._route_tap is not None:
+            tapped, image, sent_ms = context._route_tap
+            if tapped == key and now - sent_ms >= self.retry_ms and tick.still() and changed_area(image, tick.image, 0):
+                tick.reset_cooldown(key)
+        if tick.paced(key, self.action_cooldown, send):
+            context._route_tap = key, tick.image, now
 
 
 def _last_scene(context: ExecutionContext) -> str:

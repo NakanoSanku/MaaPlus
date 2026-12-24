@@ -12,6 +12,7 @@ from .geometry import PathInterpolator, Point, PointResolver, Rect
 from .locator import _LOCATOR_TYPES, Locator
 from .runtime import MatchResult, Runtime
 from .timing import Timing, resolve as resolve_timing
+from .vision import STILL_AREA, changed_area
 
 if TYPE_CHECKING:
     import numpy
@@ -97,11 +98,22 @@ class Tick:
             from .task import ExecutionContext
 
             object.__setattr__(self, "execution", ExecutionContext(task_name="<detached>"))
+        if self.image is not self.context._image:
+            self.context._previous_image, self.context._image = self.context._image, self.image
 
     @property
     def context(self) -> ExecutionContext:
         """State for this task execution, fresh for each scheduled run."""
         return cast("ExecutionContext", self.execution)
+
+    def still(self) -> bool:
+        """Whether the screen has come to rest since the previous snapshot.
+
+        A page that fades or slides in changes nearly everywhere, an animated page at rest only in
+        places. False on the first snapshot, which has nothing to be compared with.
+        """
+        before = self.context._previous_image
+        return before is not None and changed_area(before, self.image) < STILL_AREA
 
     def state_of(self, factory: type[StateT] | Callable[[], StateT]) -> StateT:
         """Return this execution's state object for ``factory``, creating it on first use.
