@@ -67,10 +67,10 @@ class RoutingPhaseTests(unittest.TestCase):
                     nav.ensure("hub", tick.advance(60, image=page(level)))
                 self.assertEqual(taps, len(tick.clicks))
 
-    def test_a_lost_tap_is_repeated_early_unless_the_picture_is_frozen(self):
+    def test_a_lost_tap_is_repeated_early_only_on_a_live_unchanged_page(self):
         nav = (GraphNavigator[str](action_cooldown=1_800, retry_ms=1_200)
                .scene("home", HOME).scene("hub", HUB).link("home", "hub", GO))
-        for name, change, taps in (("alive", 80, [100, 1_300]), ("other page", 1_280, [100, 700]), ("frozen", 0, [100, 1_900])):
+        for name, change, taps in (("alive", 80, [100, 1_300]), ("answered", 1_280, [100, 1_900]), ("frozen", 0, [100, 1_900])):
             with self.subTest(name):
                 tick, seen = FakeTick(hits=[HOME, GO]), []
                 for step in range(20):

@@ -56,9 +56,9 @@ class GraphNavigator(Generic[ContextT]):
     cooldown has passed. An action that returns ``False`` did nothing and starts no cooldown, so it
     can look again on the next tick. Pacing is per task execution and restarts when the route is
     invalidated. The default ``0`` repeats the action on every tick that still shows the source.
-    ``retry_ms`` shortens that for a page that is alive and at rest again, so either the tap was
-    lost or, after half that time, it led to another page of the same scene. A frozen picture may
-    only be lagging and waits for the cooldown.
+    ``retry_ms`` shortens that for a page that looks as it did when the tap was sent. One that has
+    changed received it, even if it is at rest again before the next page opens, and a frozen
+    picture may only be lagging. Both wait for the cooldown.
 
     ``settle_ms`` holds the first action on a scene until the picture is at rest, at most that long.
 
@@ -289,8 +289,7 @@ class GraphNavigator(Generic[ContextT]):
         key, context, now = (self, source, id(action)), tick.context, tick.elapsed_ms()
         if self.retry_ms is not None and context._route_tap is not None:
             tapped, image, sent_ms = context._route_tap
-            other_page = changed_area(image, tick.image) >= STILL_AREA
-            if (tapped == key and now - sent_ms >= self.retry_ms / (1 + other_page) and tick.still()
+            if (tapped == key and now - sent_ms >= self.retry_ms and changed_area(image, tick.image) < STILL_AREA
                     and changed_area(image, tick.image, 0)):
                 tick.reset_cooldown(key)
         if tick.paced(key, self.action_cooldown, send):
