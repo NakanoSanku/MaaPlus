@@ -236,6 +236,7 @@ app.run(interval=300)
 ### 5.2 冷却、状态与执行时钟
 - `tick.state_of(StateClass)`：返回本次任务执行独享的状态对象；内置通用 `PhaseState` 可直接按 `tick.elapsed_ms()` 跟踪阶段耗时与无进展时长，嵌套流程用 `MyState.start(tick)` 从当前时刻起算。
 - `tick.still()`：画面与上一帧相比已停稳。`tick.outdated()`：识别太慢、这张截图已经过旧，应换一帧再点（不会连续两帧为真）。
+- `tick.idle_ms`：距上一次向设备发出输入多久，从未发出时为无穷大。
 - `tick.captured_ms`：这张截图取得的时刻，与 `elapsed_ms()` 同一时钟。守卫和识别会占掉几十毫秒，瞄准移动的目标时用它算速度和提前量。
 - `tick.steady(key, value, frames=2, equals=...)` 与 `tick.sustained(key, active, duration, max_gap=None)`：执行作用域防抖与持续时长确认（`value is None` 严格清零计数；两次调用相隔超过 `max_gap` 毫秒时重新计时）。
 - `stall_timeout`（`app.task(..., stall_timeout=...)`）：业务 `handler` 连续这么久**既没有任何 `match` 命中、也没有点击/滑动**就抛 `TaskTimeoutError`。合法等待服务器冷却时返回 `CONTINUE.wait(ms)` 可显式免除本次停滞累计。反过来，奖励弹窗一直点不掉时每帧都有命中，返回 `CONTINUE.stalled(ms)` 可把这一帧计入停滞。`tick.report_progress(...)` 会重新计时。

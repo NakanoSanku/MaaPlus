@@ -116,6 +116,11 @@ class Tick:
         """
         return self.context._image_ms
 
+    @property
+    def idle_ms(self) -> float:
+        """How long nothing has been sent to the device. Infinite before the first input."""
+        return self.runtime.idle_ms()
+
     def still(self) -> bool:
         """Whether the screen has come to rest since the previous snapshot.
 

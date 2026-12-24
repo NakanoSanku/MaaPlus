@@ -86,11 +86,16 @@ class _FakeRuntime:
         self._owner = owner
         self.debug = None
         self.memory: dict[Any, Any] = {}
+        self._sent_ms = -float("inf")
+
+    def idle_ms(self) -> float:
+        return self._owner._now_ms - self._sent_ms
 
     def match(self, locator: Locator, image: np.ndarray, *, label: str | None = None) -> MatchResult:
         return self._owner._resolve_match(locator, image)
 
     def click(self, point: Point, duration: Timing | None = None) -> bool:
+        self._sent_ms = self._owner._now_ms
         self._owner.clicks.append(point)
         return True
 
@@ -100,6 +105,7 @@ class _FakeRuntime:
         resolver: PointResolver | None = None,
         duration: Timing | None = None,
     ) -> bool:
+        self._sent_ms = self._owner._now_ms
         self._owner.area_clicks.append(area)
         cx, cy = area[0] + area[2] // 2, area[1] + area[3] // 2
         self._owner.clicks.append((cx, cy))
@@ -112,14 +118,17 @@ class _FakeRuntime:
         *,
         interpolation: PathInterpolator | None = None,
     ) -> bool:
+        self._sent_ms = self._owner._now_ms
         self._owner.swipes.append(tuple(points))
         return True
 
     def click_key(self, key: int) -> bool:
+        self._sent_ms = self._owner._now_ms
         self._owner.keys.append(key)
         return True
 
     def input_text(self, text: str) -> bool:
+        self._sent_ms = self._owner._now_ms
         self._owner.texts.append(text)
         return True
 

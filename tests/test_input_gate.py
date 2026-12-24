@@ -64,6 +64,14 @@ class InputGateTests(unittest.TestCase):
         self.open = True
         self.assertEqual([True] * len(sends), [send() for send in sends])
 
+    def test_idle_time_starts_over_with_each_input_that_is_sent(self):
+        self.assertEqual(float("inf"), self.tick.idle_ms)
+        self.tick.click((1, 1))  # Held back by the gate.
+        self.assertEqual(float("inf"), self.tick.idle_ms)
+        self.open = True
+        self.tick.click((1, 1))
+        self.assertLess(self.tick.idle_ms, 1_000)
+
     def test_a_swipe_cut_short_is_not_complete_but_lets_go(self):
         self.open = True
         self.controller.post_touch_down.side_effect = lambda *_: (setattr(self, "open", False), Mock())[1]

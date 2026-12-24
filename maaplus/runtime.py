@@ -478,6 +478,10 @@ class Runtime:
                 return True
             time.sleep(min(remaining, 0.015))
 
+    def idle_ms(self) -> float:
+        """Milliseconds since the last input was sent, by anyone. Infinite before the first."""
+        return float("inf") if self._last_input_end is None else (time.monotonic() - self._last_input_end) * 1000
+
     def click_key(self, key: int) -> bool:
         """Send a platform key code, using the same pacing as touch actions. False if gated."""
         if not self._wait_action_interval():
