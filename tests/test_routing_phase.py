@@ -60,7 +60,7 @@ class RoutingPhaseTests(unittest.TestCase):
             return np.full((720, 1280, 3), level, np.uint8)
 
         nav = GraphNavigator[str](settle_ms=250).scene("home", HOME).scene("hub", HUB).link("home", "hub", GO)
-        for levels, taps in (((90, 90), 1), ((40, 90), 0), ((40, 90, 90), 1)):
+        for levels, taps in (((90,), 0), ((90, 90), 1), ((40, 90), 0), ((40, 90, 90), 1)):
             with self.subTest(levels=levels):
                 tick = FakeTick(hits=[HOME, GO])
                 for level in levels:
@@ -70,7 +70,7 @@ class RoutingPhaseTests(unittest.TestCase):
     def test_a_lost_tap_is_repeated_early_unless_the_picture_is_frozen(self):
         nav = (GraphNavigator[str](action_cooldown=1_800, retry_ms=1_200)
                .scene("home", HOME).scene("hub", HUB).link("home", "hub", GO))
-        for name, change, taps in (("alive", 80, [100, 1_300]), ("other page", 1_280, [100, 1_300]), ("frozen", 0, [100, 1_900])):
+        for name, change, taps in (("alive", 80, [100, 1_300]), ("other page", 1_280, [100, 700]), ("frozen", 0, [100, 1_900])):
             with self.subTest(name):
                 tick, seen = FakeTick(hits=[HOME, GO]), []
                 for step in range(20):
@@ -137,20 +137,30 @@ class RoutingPhaseTests(unittest.TestCase):
         nav.link("home", "hub", GO).link("hub", "stage", GO).link("stage", "hub", GO)
         return nav
 
-    def test_nearby_search_checks_neighbors_then_everything_after_two_misses(self):
+    def test_nearby_search_checks_neighbors_then_everything_once_the_picture_rests(self):
         nav, matched = self.nearby(), []
         self.assertEqual("home", nav.detect(self.show(HOME)))
         original = self.tick._resolve_match
         self.tick._resolve_match = lambda locator, image: matched.append(locator) or original(locator, image)
         self.assertEqual("home", nav.detect(self.show(HOME)))
         self.assertNotIn(id(BATTLE), [id(item) for item in matched])
-        self.assertEqual([None, None, "far"], [nav.detect(self.show(BATTLE)) for _ in range(3)])
+        self.assertEqual([None, "far"], [nav.detect(self.show(BATTLE)) for _ in range(2)])
         searched = []
         for _ in range(6):
             matched.clear()
             nav.detect(self.show())
             searched.append(any(item is HOME for item in matched))
-        self.assertEqual([False, False, True, False, False, True], searched)
+        self.assertEqual([False, True, False, True, False, True], searched)
+
+    def test_an_unknown_picture_is_searched_once_until_it_changes(self):
+        nav, tick = self.nearby(), FakeTick(hits=[])
+        nav.detect(tick)
+        for level, after, found in ((0, 100, None), (0, 100, None), (90, 100, "far"), (90, 100, "far")):
+            image = np.full((720, 1280, 3), level, np.uint8)
+            self.assertEqual(found, nav.detect(tick.advance(after, hits=[BATTLE], image=image)))
+        tick = FakeTick(hits=[])
+        nav.detect(tick)
+        self.assertEqual("far", nav.detect(tick.advance(1_000, hits=[BATTLE], image=np.zeros((720, 1280, 3), np.uint8))))
 
     def test_nearby_search_prefers_overlays_and_pages_registered_ahead(self):
         nav = self.nearby()
@@ -163,7 +173,7 @@ class RoutingPhaseTests(unittest.TestCase):
     def test_shared_marker_is_only_accepted_by_a_full_search(self):
         nav = self.nearby()
         self.assertEqual("home", nav.detect(self.show(HOME)))
-        self.assertEqual([None, None, "lobby", "lobby"], [nav.detect(self.show(ENTER)) for _ in range(4)])
+        self.assertEqual([None, "lobby", "lobby", "lobby"], [nav.detect(self.show(ENTER)) for _ in range(4)])
         self.assertEqual("far", nav.detect(self.show(ENTER, BATTLE)))
 
     def test_nested_phase_starts_and_restarts_on_the_execution_clock(self):

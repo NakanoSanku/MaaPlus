@@ -180,7 +180,7 @@ class Runtime:
 
     __slots__ = (
         "tasker", "controller", "resource", "interaction", "debug", "on_screencap_error",
-        "screencap_timeout", "on_frame", "input_gate", "template_root",
+        "screencap_timeout", "on_frame", "input_gate", "template_root", "memory",
         "_last_input_end", "_last_point", "_closed", "_before_input",
     )
 
@@ -212,6 +212,8 @@ class Runtime:
         self.input_gate = input_gate
         # The ``image`` folder of the resource bundle. Set it to answer template misses locally.
         self.template_root = None if template_root is None else Path(template_root)
+        # What an application learned about this device's screens. ``state_of()`` ends with each task.
+        self.memory: dict[Any, Any] = {}
         self._last_input_end: float | None = None
         self._last_point: Point | None = None
         self._closed = False

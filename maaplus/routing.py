@@ -13,11 +13,15 @@ from .locator import Locator
 from .log import get_logger
 from .tick import Tick
 from .timing import milliseconds
-from .vision import changed_area
+from .vision import STILL_AREA, changed_area
 
 ContextT = TypeVar("ContextT")
 TargetT = TypeVar("TargetT", contravariant=True)
 logger = get_logger(__name__)
+# A recognized page that is still moving is worth another look right away.
+_SETTLE_POLL_MS = 20
+# An unknown picture that does not change is searched again only after this.
+_SEARCH_AGAIN_MS = 1_000
 
 
 class NavigationState(Enum):
@@ -53,8 +57,8 @@ class GraphNavigator(Generic[ContextT]):
     can look again on the next tick. Pacing is per task execution and restarts when the route is
     invalidated. The default ``0`` repeats the action on every tick that still shows the source.
     ``retry_ms`` shortens that for a page that is alive and at rest again, so either the tap was
-    lost or it led to another page of the same scene. A frozen picture may only be lagging and
-    waits for the cooldown.
+    lost or, after half that time, it led to another page of the same scene. A frozen picture may
+    only be lagging and waits for the cooldown.
 
     ``settle_ms`` holds the first action on a scene until the picture is at rest, at most that long.
 
@@ -177,6 +181,12 @@ class GraphNavigator(Generic[ContextT]):
         return None
 
     def _search_nearby(self, tick: Tick) -> ContextT | None:
+        if tick.context._unknown_image is not None:
+            image, searched_ms = tick.context._unknown_image
+            if (image is not tick.image and tick.elapsed_ms() - searched_ms < _SEARCH_AGAIN_MS
+                    and not changed_area(image, tick.image, 0.5)):
+                return None  # Still the same loading screen.
+            tick.context._unknown_image = None
         overlay = self._first(tick, self._overlays)
         if overlay is not None:
             return overlay  # The page below stays the one to look for afterwards.
@@ -192,12 +202,14 @@ class GraphNavigator(Generic[ContextT]):
                 found = found if first is None else first
                 memory[self] = found, 0
                 return found
-            if misses < self.nearby_misses:
+            # A picture that has just come to rest is worth the full search one snapshot earlier.
+            if misses < self.nearby_misses - tick.still():
                 memory[self] = last, misses + 1
                 return None
         overlays = set(self._overlays)
         found = self._first(tick, (scene for scene in self._scenes if scene not in overlays))
         if found is None:
+            tick.context._unknown_image = tick.image, tick.elapsed_ms()
             if last is not None:
                 memory[self] = last, 0
         elif found in self._shared:
@@ -247,7 +259,8 @@ class GraphNavigator(Generic[ContextT]):
         dwell = now - context.route_scene[1]
         if self.scene_stall_timeout is not None and dwell > self.scene_stall_timeout:
             raise NavigationError(f"navigation stalled on scene {current!r} toward {target!r}")
-        if self.settle_ms and dwell < self.settle_ms and not (dwell and tick.still()):
+        if self.settle_ms and dwell < self.settle_ms and not tick.still():
+            context.route_delay_ms = _SETTLE_POLL_MS
             return NavigationState.WAITING
 
         visited = {current}
@@ -276,7 +289,9 @@ class GraphNavigator(Generic[ContextT]):
         key, context, now = (self, source, id(action)), tick.context, tick.elapsed_ms()
         if self.retry_ms is not None and context._route_tap is not None:
             tapped, image, sent_ms = context._route_tap
-            if tapped == key and now - sent_ms >= self.retry_ms and tick.still() and changed_area(image, tick.image, 0):
+            other_page = changed_area(image, tick.image) >= STILL_AREA
+            if (tapped == key and now - sent_ms >= self.retry_ms / (1 + other_page) and tick.still()
+                    and changed_area(image, tick.image, 0)):
                 tick.reset_cooldown(key)
         if tick.paced(key, self.action_cooldown, send):
             context._route_tap = key, tick.image, now

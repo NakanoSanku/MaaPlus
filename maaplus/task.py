@@ -126,6 +126,8 @@ class ExecutionContext:
     # The two latest snapshots, for ``Tick.still()``.
     _image: Any = field(default=None, init=False, repr=False)
     _previous_image: Any = field(default=None, init=False, repr=False)
+    # A snapshot on which a full search found no scene, and when.
+    _unknown_image: tuple[Any, float] | None = field(default=None, init=False, repr=False)
     # The last navigation tap: its cooldown key, what the screen showed, and when it was sent.
     _route_tap: tuple[object, Any, float] | None = field(default=None, init=False, repr=False)
     # One object per state factory, created on first use; see ``state_of()``.
@@ -181,7 +183,7 @@ class ExecutionContext:
         self._wall_cooldowns.clear()
         self._steady.clear()
         self._sustained.clear()
-        self._image = self._previous_image = self._route_tap = None
+        self._image = self._previous_image = self._route_tap = self._unknown_image = None
         self.restart_stall()
 
     def restart_stall(self) -> None:

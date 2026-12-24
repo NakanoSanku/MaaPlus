@@ -85,6 +85,7 @@ class _FakeRuntime:
     def __init__(self, owner: FakeTick) -> None:
         self._owner = owner
         self.debug = None
+        self.memory: dict[Any, Any] = {}
 
     def match(self, locator: Locator, image: np.ndarray, *, label: str | None = None) -> MatchResult:
         return self._owner._resolve_match(locator, image)
