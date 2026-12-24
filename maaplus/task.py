@@ -126,6 +126,9 @@ class ExecutionContext:
     # The two latest snapshots, for ``Tick.still()``.
     _image: Any = field(default=None, init=False, repr=False)
     _previous_image: Any = field(default=None, init=False, repr=False)
+    # When the latest one was handed out, and the last one that was too old to aim by.
+    _image_ms: float = field(default=0.0, init=False, repr=False)
+    _outdated: Any = field(default=None, init=False, repr=False)
     # A snapshot on which a full search found no scene, and when.
     _unknown_image: tuple[Any, float] | None = field(default=None, init=False, repr=False)
     # The last navigation tap: its cooldown key, what the screen showed, and when it was sent.

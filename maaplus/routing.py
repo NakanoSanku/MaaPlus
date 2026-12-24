@@ -282,11 +282,14 @@ class GraphNavigator(Generic[ContextT]):
 
     def _act(self, tick: Tick, source: ContextT, action: object, send: Callable[[], bool]) -> None:
         """Run the link action leaving ``source`` unless it is cooling down."""
+        if tick.outdated():
+            return
+        context = tick.context
         if not self.action_cooldown:
             send()
             return
         # Keyed by source as well: one control (a shared Back button) may serve several links.
-        key, context, now = (self, source, id(action)), tick.context, tick.elapsed_ms()
+        key, now = (self, source, id(action)), context._image_ms
         if self.retry_ms is not None and context._route_tap is not None:
             tapped, image, sent_ms = context._route_tap
             if (tapped == key and now - sent_ms >= self.retry_ms and changed_area(image, tick.image) < STILL_AREA

@@ -100,6 +100,7 @@ class Tick:
             object.__setattr__(self, "execution", ExecutionContext(task_name="<detached>"))
         if self.image is not self.context._image:
             self.context._previous_image, self.context._image = self.context._image, self.image
+            self.context._image_ms = self.elapsed_ms()
 
     @property
     def context(self) -> ExecutionContext:
@@ -114,6 +115,21 @@ class Tick:
         """
         before = self.context._previous_image
         return before is not None and changed_area(before, self.image) < STILL_AREA
+
+    def outdated(self, limit_ms: float = 600) -> bool:
+        """Whether recognition took so long that this snapshot is no longer safe to aim by.
+
+        The first OCR of a process takes seconds, and the page may be gone by then. Take another
+        snapshot. Never true for two in a row, because some pages are always this slow.
+        """
+        context = self.context
+        if context._outdated is self.image:
+            return True
+        if self.elapsed_ms() - context._image_ms <= limit_ms or (
+                context._outdated is not None and context._outdated is context._previous_image):
+            return False
+        context._outdated = self.image
+        return True
 
     def state_of(self, factory: type[StateT] | Callable[[], StateT]) -> StateT:
         """Return this execution's state object for ``factory``, creating it on first use.

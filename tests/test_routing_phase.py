@@ -67,6 +67,22 @@ class RoutingPhaseTests(unittest.TestCase):
                     nav.ensure("hub", tick.advance(60, image=page(level)))
                 self.assertEqual(taps, len(tick.clicks))
 
+    def test_a_tap_aimed_at_an_old_snapshot_is_withheld_once(self):
+        slow = 0
+
+        def look(tick):
+            tick._now_ms += slow
+            return True
+
+        nav = GraphNavigator[str]().scene("home", look).scene("hub", HUB).link("home", "hub", GO)
+        for slow, taps in ((500, [1, 2, 3]), (700, [0, 1, 1])):
+            with self.subTest(slow=slow):
+                tick, seen = FakeTick(), []
+                for step in range(3):
+                    nav.ensure("hub", tick.advance(50, hits=[GO], image=np.full((720, 1280, 3), step, np.uint8)))
+                    seen.append(len(tick.clicks))
+                self.assertEqual(taps, seen)
+
     def test_a_lost_tap_is_repeated_early_only_on_a_live_unchanged_page(self):
         nav = (GraphNavigator[str](action_cooldown=1_800, retry_ms=1_200)
                .scene("home", HOME).scene("hub", HUB).link("home", "hub", GO))

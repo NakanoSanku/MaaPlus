@@ -218,6 +218,7 @@ class FakeTick(Tick):
         if image is not None:
             object.__setattr__(self, "image", image)
         self.context._previous_image, self.context._image = self.context._image, self.image
+        self.context._image_ms = self._now_ms
         if preemption_pending is not None:
             object.__setattr__(self, "preemption_pending", preemption_pending)
         self._matches.clear()
