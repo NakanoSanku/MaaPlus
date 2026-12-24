@@ -269,7 +269,7 @@ app.run(interval=300)
 - `runtime.start_app(package)` 和 `runtime.stop_app(package)` 等待操作完成。`post_start_app` 和 `post_stop_app` 直接返回可跨帧查询的 Job。
 - `tick.click_key(key)` 发送平台按键码，`tick.input_text(text)` 在当前焦点输入文字。两者都遵循交互间隔、标记当前帧活跃。
 - 当 MaaFramework 报告截图、输入、应用控制或识别任务失败时，`Runtime` 抛出 `MaaRuntimeError`。它继承 `RuntimeError`，原有异常处理仍然有效。编排多项任务时，可用这一类型区分设备或运行时故障与业务错误。识别正常完成但未命中时仍返回未命中的 `MatchResult`。
-- `Runtime.from_maa(...)` 支持上下文管理，并可配置 `screencap_timeout`（含 3 通道有效帧校验）、`on_frame`（只读帧旁路）与 `input_gate`（可中断输入门控）；`App.from_runtime(runtime, owns_runtime=False, debug=...)` 支持按步骤切换 Debug 实例。
+- `Runtime.from_maa(...)` 支持上下文管理，并可配置 `screencap_timeout`（含 3 通道有效帧校验）、`on_frame`（只读帧旁路）、`input_gate`（可中断输入门控）与 `template_root`（资源包 `image` 目录：普通模板先在本地判定，肯定不命中时不再调用 MaaFramework，其余仍由它给出结果）；`App.from_runtime(runtime, owns_runtime=False, debug=...)` 支持按步骤切换 Debug 实例。
 - `maaplus.log.instance_context(name)` 可在自定义线程中绑定 `InstanceLogFilter`；`tick.report_progress(completed, total, message)` 通过 `EventKind.TASK_PROGRESS` 派发结构化进度；`maaplus.testing` 提供忠实还原 `MatchResult(hit=False)` 与冷却语义的 `FakeTick` 和 `verify_frame`。
 
 ### 5.6 多实例、事件与调试取证

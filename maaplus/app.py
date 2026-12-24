@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Generic, TypeVar, overload
 
@@ -124,6 +125,7 @@ class App(Generic[ContextT]):
         screencap_timeout: int | timedelta | None = None,
         on_frame: Callable[[Any], None] | None = None,
         input_gate: Callable[[], bool] | None = None,
+        template_root: Path | None = None,
     ) -> App[ContextT]:
         """Build an app from MaaFramework objects prepared by the application.
 
@@ -143,6 +145,7 @@ class App(Generic[ContextT]):
                 screencap_timeout=screencap_timeout,
                 on_frame=on_frame,
                 input_gate=input_gate,
+                template_root=template_root,
             ),
             navigator=navigator,
             guards=guards,

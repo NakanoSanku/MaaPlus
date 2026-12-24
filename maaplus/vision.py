@@ -13,6 +13,8 @@ import numpy as np
 from .geometry import Point, Rect
 
 if TYPE_CHECKING:
+    from maa.pipeline import JTemplateMatch
+
     from .tick import Tick
 
 
@@ -106,7 +108,7 @@ def _lightness(image: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(image.astype(np.float32), cv2.COLOR_BGR2GRAY)
 
 
-@lru_cache(maxsize=256)
+@lru_cache(maxsize=1024)
 def _load_template(path_str: str, threshold: float):
     cv2 = _cv2()
     raw = Path(path_str).read_bytes()
@@ -122,6 +124,59 @@ def _load_template(path_str: str, threshold: float):
     projected = float(gray.var()) / (axis_energy * total) if total else 0.0
     cutoff = sqrt(max(0.0, 1.0 - (1.0 - threshold**2) / projected)) if projected else 0.0
     return pixels, gray, cutoff - 0.02  # Margin for OpenCV floating-point error.
+
+
+# MaaFramework scores a plain template match with the same OpenCV correlation. Anything this
+# close to the threshold still goes there, so rounding never decides a match.
+_NATIVE_MARGIN = 0.01
+
+
+def template_absent(locator: JTemplateMatch, image: np.ndarray, root: Path) -> bool:
+    """Whether a native template match would surely miss on this frame.
+
+    False only means "ask MaaFramework": the element may be there, or the parameter uses
+    something that is not reproduced here (a mask, another method, a relative region, a folder).
+    """
+    if locator.green_mask or locator.method != 5 or image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
+        return False
+    roi, templates, thresholds = locator.roi, locator.template, locator.threshold
+    if isinstance(roi, (str, bool, int)) or len(roi) != 4 or any(locator.roi_offset):
+        return False
+    if isinstance(templates, str) or not templates or len(templates) != len(thresholds):
+        return False
+    frame_h, frame_w = image.shape[:2]
+    x, y, width, height = roi if any(roi) else (0, 0, frame_w, frame_h)
+    if min(x, y) < 0 or min(width, height) <= 0:
+        return False
+    area = image[y:y + height, x:x + width]
+    try:
+        for name, threshold in zip(templates, thresholds):
+            floor = threshold - _NATIVE_MARGIN
+            if floor <= 0:
+                return False
+            pixels, gray, cutoff = _load_template(str(root / name), floor)
+            if area.shape[0] < gray.shape[0] or area.shape[1] < gray.shape[1]:
+                return False
+            if _best(area, pixels, gray, cutoff, floor) is not None:
+                return False
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return True
+
+
+def _best(area: np.ndarray, pixels: np.ndarray, gray: np.ndarray, cutoff: float, threshold: float) -> Point | None:
+    """The best color match in ``area`` at or above ``threshold``."""
+    cv2 = _cv2()
+    h, w = gray.shape
+    ox = oy = 0
+    if cutoff > 0 and area.shape[0] * area.shape[1] >= 20_000:
+        scores = cv2.matchTemplate(_lightness(area), gray, cv2.TM_CCOEFF_NORMED)
+        ox, oy, cols, rows = cv2.boundingRect((scores >= cutoff).view(np.uint8))
+        if not cols:
+            return None
+        area = area[oy:oy + rows + h - 1, ox:ox + cols + w - 1]
+    _, best, _, (dx, dy) = cv2.minMaxLoc(cv2.matchTemplate(area, pixels, cv2.TM_CCOEFF_NORMED))
+    return (ox + dx, oy + dy) if best >= threshold else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,7 +211,6 @@ class TemplatePresence:
         return str(path)
 
     def match_frame(self, image: np.ndarray) -> Rect | None:
-        cv2 = _cv2()
         x, y, width, height = self.roi
         frame_h, frame_w = image.shape[:2]
         left = max(0, x)
@@ -171,18 +225,6 @@ class TemplatePresence:
             h, w = gray.shape
             if base_area.shape[0] < h or base_area.shape[1] < w:
                 continue
-            area = base_area
-            ox, oy = left, top
-            if cutoff > 0 and (right - left) * (bottom - top) >= 20_000:
-                scores = cv2.matchTemplate(_lightness(area), gray, cv2.TM_CCOEFF_NORMED)
-                bx, by, cols, rows = cv2.boundingRect((scores >= cutoff).view(np.uint8))
-                if not cols:
-                    continue
-                area = area[by:by + rows + h - 1, bx:bx + cols + w - 1]
-                ox += bx
-                oy += by
-            scores = cv2.matchTemplate(area, pixels, cv2.TM_CCOEFF_NORMED)
-            _, best, _, (dx, dy) = cv2.minMaxLoc(scores)
-            if best >= self.threshold:
-                return (ox + dx, oy + dy, w, h)
+            if (point := _best(base_area, pixels, gray, cutoff, self.threshold)) is not None:
+                return (left + point[0], top + point[1], w, h)
         return None

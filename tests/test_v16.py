@@ -34,7 +34,7 @@ from maaplus import (
     locator_name,
 )
 from maaplus.testing import FakeTick, fake_match, verify_frame
-from maaplus.vision import TemplatePresence
+from maaplus.vision import TemplatePresence, template_absent
 
 
 class _SampleUI(UI):
@@ -240,6 +240,37 @@ class V16FeatureTests(unittest.TestCase):
             frame[20:32, 30:42] = tpl
             matcher = TemplatePresence(("btn.png",), 0.9, roi=(0, 0, 64, 64), root=Path(folder))
             self.assertEqual((30, 20, 12, 12), matcher.match_frame(frame))
+
+    def test_sure_template_misses_never_reach_maaframework(self):
+        with TemporaryDirectory() as folder:
+            tpl = np.random.default_rng(5).integers(0, 256, (12, 12, 3), dtype=np.uint8)
+            (Path(folder) / "btn.png").write_bytes(cv2.imencode(".png", tpl)[1].tobytes())
+            empty = np.zeros((240, 320, 3), dtype=np.uint8)
+            shown = empty.copy()
+            shown[20:32, 30:42] = tpl
+            tasker = Mock()
+            tasker.post_recognition.side_effect = RuntimeError("asked MaaFramework")
+            runtime = Runtime(tasker=tasker, controller=Mock(), template_root=folder)
+            button = JTemplateMatch(template=["btn.png"], threshold=[0.8])
+            missed = runtime.match(button, empty)
+            self.assertFalse(missed)
+            self.assertEqual(((), None), (missed.boxes, missed.score))
+            with self.assertRaisesRegex(RuntimeError, "asked MaaFramework"):
+                runtime.match(button, shown)
+            # The region decides as well, and an unsupported parameter is never answered here.
+            self.assertFalse(runtime.match(JTemplateMatch(["btn.png"], roi=(100, 100, 90, 90), threshold=[0.8]), shown))
+            for other in (JTemplateMatch(["btn.png"], threshold=[0.8], green_mask=True),
+                          JTemplateMatch(["btn.png"], threshold=[0.8], method=3),
+                          JTemplateMatch(["btn.png"], threshold=[0.8], roi="Previous"),
+                          JTemplateMatch(["btn.png"], threshold=[0.8], roi=(-90, 0, 90, 90)),
+                          JTemplateMatch(["btn.png"], threshold=[0.8], roi=(0, 0, 8, 8)),
+                          JTemplateMatch(["none.png"], threshold=[0.8]),
+                          JTemplateMatch(["btn.png", "btn.png"], threshold=[0.8])):
+                with self.subTest(other=other):
+                    self.assertFalse(template_absent(other, empty, Path(folder)))
+            runtime.template_root = None
+            with self.assertRaisesRegex(RuntimeError, "asked MaaFramework"):
+                runtime.match(button, empty)
 
     def test_graph_navigator_topology_cache_and_settle(self):
         probes = []

@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from heapq import heapify, heappop, heappush
 from itertools import count
+from pathlib import Path
 from threading import Condition
 from time import monotonic
 from typing import Any
@@ -164,6 +165,7 @@ class Scheduler:
         screencap_timeout: int | timedelta | None = None,
         on_frame: Callable[[Any], None] | None = None,
         input_gate: Callable[[], bool] | None = None,
+        template_root: Path | None = None,
     ) -> Scheduler:
         if bind and not tasker.bind(resource, controller):
             raise RuntimeError("Failed to bind MaaFramework resource/controller to tasker")
@@ -182,6 +184,7 @@ class Scheduler:
                 screencap_timeout=screencap_timeout,
                 on_frame=on_frame,
                 input_gate=input_gate,
+                template_root=template_root,
             ),
             guards=guards,
             on_event=on_event,

@@ -8,12 +8,15 @@ from math import hypot
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, cast
 
+from maa.pipeline import JTemplateMatch
+
 from .debug import Debug
 from .geometry import PathInterpolator, Point, PointResolver, Rect
 from .interaction import InteractionConfig
 from .locator import FrameMatcher, Locator, locator_name, recognition_type
 from .log import get_logger
 from .timing import Timing, milliseconds, resolve as resolve_timing
+from .vision import template_absent
 
 if TYPE_CHECKING:
     import numpy
@@ -177,7 +180,7 @@ class Runtime:
 
     __slots__ = (
         "tasker", "controller", "resource", "interaction", "debug", "on_screencap_error",
-        "screencap_timeout", "on_frame", "input_gate",
+        "screencap_timeout", "on_frame", "input_gate", "template_root",
         "_last_input_end", "_last_point", "_closed", "_before_input",
     )
 
@@ -193,6 +196,7 @@ class Runtime:
         screencap_timeout: int | timedelta | None = None,
         on_frame: Callable[[Any], None] | None = None,
         input_gate: Callable[[], bool] | None = None,
+        template_root: Path | None = None,
     ) -> None:
         self.tasker = tasker
         self.controller = controller
@@ -206,6 +210,8 @@ class Runtime:
         )
         self.on_frame = on_frame
         self.input_gate = input_gate
+        # The ``image`` folder of the resource bundle. Set it to answer template misses locally.
+        self.template_root = None if template_root is None else Path(template_root)
         self._last_input_end: float | None = None
         self._last_point: Point | None = None
         self._closed = False
@@ -226,6 +232,7 @@ class Runtime:
         screencap_timeout: int | timedelta | None = None,
         on_frame: Callable[[Any], None] | None = None,
         input_gate: Callable[[], bool] | None = None,
+        template_root: Path | None = None,
     ) -> Runtime:
         """Bind MaaFramework objects and return an owned Runtime."""
         if bind and not tasker.bind(resource, controller):
@@ -242,6 +249,7 @@ class Runtime:
             screencap_timeout=screencap_timeout,
             on_frame=on_frame,
             input_gate=input_gate,
+            template_root=template_root,
         )
 
     def seconds_since_input(self) -> float | None:
@@ -382,7 +390,11 @@ class Runtime:
         else:
             reco_type = recognition_type(locator)
             type_name = getattr(reco_type, "name", str(reco_type))
-            result = self._native_match(locator, image, reco_type, type_name, started)
+            if (self.template_root is not None and isinstance(locator, JTemplateMatch)
+                    and template_absent(locator, image, self.template_root)):
+                result = MatchResult(_FrameDetail(None), self.click_area)
+            else:
+                result = self._native_match(locator, image, reco_type, type_name, started)
         if label is None:
             label = name if name is not None else getattr(locator, "custom_recognition", type_name)
         recognition_logger.debug(
