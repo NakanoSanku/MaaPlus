@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from contextlib import nullcontext
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -180,7 +181,7 @@ class Runtime:
 
     __slots__ = (
         "tasker", "controller", "resource", "interaction", "debug", "on_screencap_error",
-        "screencap_timeout", "on_frame", "input_gate", "template_root", "memory",
+        "screencap_timeout", "on_frame", "input_gate", "input_lock", "template_root", "memory",
         "_last_input_end", "_last_point", "_closed", "_before_input",
     )
 
@@ -210,6 +211,7 @@ class Runtime:
         )
         self.on_frame = on_frame
         self.input_gate = input_gate
+        self.input_lock = nullcontext()
         # The ``image`` folder of the resource bundle. Set it to answer template misses locally.
         self.template_root = None if template_root is None else Path(template_root)
         # What an application learned about this device's screens. ``state_of()`` ends with each task.
@@ -482,12 +484,22 @@ class Runtime:
         """Milliseconds since the last input was sent, by anyone. Infinite before the first."""
         return float("inf") if self._last_input_end is None else (time.monotonic() - self._last_input_end) * 1000
 
+    def _send_input(self, post, *args, error: str) -> bool:
+        # The owner closes the gate under this same lock. Wait only after releasing it.
+        with self.input_lock:
+            if not self._input_allowed():
+                return False
+            job = post(*args)
+        if not job.wait().succeeded:
+            raise MaaRuntimeError(f"MaaFramework {error}")
+        return True
+
     def click_key(self, key: int) -> bool:
         """Send a platform key code, using the same pacing as touch actions. False if gated."""
         if not self._wait_action_interval():
             return False
-        if not self.controller.post_click_key(key).wait().succeeded:
-            raise MaaRuntimeError(f"MaaFramework key press failed for key {key}")
+        if not self._send_input(self.controller.post_click_key, key, error=f"key press failed for key {key}"):
+            return False
         self._last_input_end = time.monotonic()
         self._last_point = None
         return True
@@ -496,8 +508,8 @@ class Runtime:
         """Type into the focused control without including its contents in logs. False if gated."""
         if not self._wait_action_interval():
             return False
-        if not self.controller.post_input_text(text).wait().succeeded:
-            raise MaaRuntimeError("MaaFramework text input failed")
+        if not self._send_input(self.controller.post_input_text, text, error="text input failed"):
+            return False
         self._last_input_end = time.monotonic()
         self._last_point = None
         return True
@@ -536,7 +548,8 @@ class Runtime:
         if not self._wait_action_interval(point):
             return False
 
-        self._touch_down(point)
+        if not self._touch_down(point):
+            return False
         try:
             self._sleep_interruptible(duration_ms / 1000)
         finally:
@@ -584,7 +597,8 @@ class Runtime:
         if not self._wait_action_interval(resolved_path[0]):
             return False
 
-        self._touch_down(resolved_path[0])
+        if not self._touch_down(resolved_path[0]):
+            return False
         started_at = time.monotonic()
         step_duration = duration_ms / 1000 / (len(resolved_path) - 1)
         completed = True
@@ -595,7 +609,9 @@ class Runtime:
                 if not self._sleep_interruptible(delay):
                     completed = False
                     break
-                self._touch_move(point)
+                if not self._touch_move(point):
+                    completed = False
+                    break
         finally:
             self._touch_up()
 
@@ -638,19 +654,11 @@ class Runtime:
         if milliseconds > 0:
             time.sleep(milliseconds / 1000)
 
-    def _touch_down(self, point: Point) -> None:
-        x, y = point
-        job = self.controller.post_touch_down(x, y).wait()
-        if not job.succeeded:
-            controller_logger.error("touch down failed point=%s", point)
-            raise MaaRuntimeError(f"MaaFramework touch down failed at ({x}, {y})")
+    def _touch_down(self, point: Point) -> bool:
+        return self._send_input(self.controller.post_touch_down, *point, error=f"touch down failed at {point}")
 
-    def _touch_move(self, point: Point) -> None:
-        x, y = point
-        job = self.controller.post_touch_move(x, y).wait()
-        if not job.succeeded:
-            controller_logger.error("touch move failed point=%s", point)
-            raise MaaRuntimeError(f"MaaFramework touch move failed at ({x}, {y})")
+    def _touch_move(self, point: Point) -> bool:
+        return self._send_input(self.controller.post_touch_move, *point, error=f"touch move failed at {point}")
 
     def _touch_up(self) -> None:
         job = self.controller.post_touch_up().wait()
